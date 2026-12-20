@@ -230,7 +230,7 @@ export const quietFanIds = (accountId: string, now: number, quietMs: number, max
     `SELECT f.fan_id FROM fans f
      WHERE f.account_id = ? AND f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ? AND f.mode = 'assistant'
        AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'out' -- the fan is not waiting for an answer
-       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND (o.status = 'draft' OR (o.campaign = 'bump' AND o.created_at > ?)))
+       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND (o.status = 'draft' OR (o.campaign = 'bump' AND o.created_at > ? AND NOT (o.status = 'rejected' AND COALESCE(o.error, '') = 'fan handed to human'))))
      ORDER BY f.last_message_at DESC LIMIT ?`,
     [accountId, now - quietMs, now - maxQuietMs, now - cooldownMs, limit],
   ).then((r) => r.map((x) => x.fan_id));

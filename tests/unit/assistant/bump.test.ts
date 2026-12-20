@@ -108,3 +108,13 @@ test("in auto-send mode the bump is queued with a random wait; a paused account 
   assert.equal((await wait())[0].status, "draft");
   await db.run("UPDATE accounts SET send_mode = 'draft', auto_paused_at = NULL WHERE account_id = ?", [A]);
 });
+
+test("a bump dropped because the chat went to a person does not start the cooldown; one a person rejected does", async () => {
+  await reset();
+  await fan("r1", 30);
+  await fan("r2", 30);
+  await db.run("INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, created_at, updated_at, campaign) VALUES ('11111111-1111-1111-1111-111111111111', ?, 'r1', 'x', 'assistant', 'rejected', 'fan handed to human', ?, ?, 'bump')", [A, T, T]);
+  await db.run("INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, created_at, updated_at, campaign) VALUES ('22222222-2222-2222-2222-222222222222', ?, 'r2', 'y', 'assistant', 'rejected', NULL, ?, ?, 'bump')", [A, T, T]);
+  assert.equal(await run(), 1);
+  assert.deepEqual((await drafts()).filter((d) => d.status === "draft").map((d) => d.fan_id), ["r1"]);
+});
