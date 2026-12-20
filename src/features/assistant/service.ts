@@ -483,7 +483,7 @@ const BUMPS_PER_RUN = 25; // per account, so a person is never handed hundreds a
 const BUMP_DRAFT_CAP = 100; // bump drafts waiting per account: nothing new while this many are not dealt with
 const BUMP_MAX_QUIET_MS = 45 * DAY_MS; // shortcut: a fan quiet for longer is left alone, raise it when win-back campaigns exist
 
-/** Writes a bump draft for each fan whose chat went quiet (the account's gap, set by the Account Manager), at most one per fan per cooldown. Returns how many drafts. */
+/** Writes a bump for each fan whose chat went quiet (the account's gap, set by the Account Manager), at most one per fan per cooldown: a draft, or in auto-send mode a queued message that waits a random time and goes through guardAuto like any auto reply. Returns how many. */
 export async function runQuietBumps(now = Date.now()): Promise<number> {
   const state = singleton("bump-check", () => ({ at: 0 }));
   if (now - state.at < BUMP_CHECK_MS) return 0;
@@ -494,12 +494,16 @@ export async function runQuietBumps(now = Date.now()): Promise<number> {
     if (!rules) continue;
     const room = BUMP_DRAFT_CAP - (await store.pendingBumpDrafts(accountId));
     if (room <= 0) continue;
+    const account = await getAccount(accountId);
+    if (!account) continue;
+    const auto = account.send_mode === "auto" && !account.auto_paused_at;
+    const delayMs = () => randomWaitMs(parseSettings(account.settings).autoLimits);
     for (const fanId of await store.quietFanIds(accountId, now, rules.gapMs, BUMP_MAX_QUIET_MS, rules.cooldownMs, Math.min(BUMPS_PER_RUN, room))) {
       const fan = await getFan(accountId, fanId);
       if (!fan) continue;
       const pick = await quietBump(accountId, fan, (await store.outboxOfFan(accountId, fanId)).map((o) => o.text), now);
       if (!pick) continue;
-      await store.createOutboxItem(accountId, fanId, pick.text, "assistant", "draft", null, null, { media: pick.media, price: pick.price, decision: "draft", campaign: "bump" });
+      await store.createOutboxItem(accountId, fanId, pick.text, "assistant", auto ? "queued" : "draft", null, null, { media: pick.media, price: pick.price, delayMs: auto ? delayMs() : 0, decision: auto ? "auto" : "draft", campaign: "bump" });
       made++;
     }
   }

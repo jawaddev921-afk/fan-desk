@@ -90,3 +90,21 @@ test("nothing happens when the bump is off, Jazz is off, or the account has no '
   await db.run("UPDATE creator_items SET live = 0 WHERE account_id = ? AND kind = 'bump'", [A]);
   assert.equal(await run(), 0);
 });
+
+test("in auto-send mode the bump is queued with a random wait; a paused account or draft mode keeps it a draft", async () => {
+  const wait = () => db.all<{ status: string; decision: string | null; next_attempt_at: number; created_at: number }>("SELECT status, decision, next_attempt_at, created_at FROM outbox WHERE account_id = ? AND campaign = 'bump'", [A]);
+  await db.run("UPDATE creator_items SET live = 1 WHERE account_id = ? AND kind = 'bump'", [A]);
+  await db.run("UPDATE accounts SET send_mode = 'auto' WHERE account_id = ?", [A]);
+  await reset();
+  await fan("a1", 30);
+  assert.equal(await run(), 1);
+  const [q] = await wait();
+  assert.deepEqual([q.status, q.decision], ["queued", "auto"]);
+  assert.ok(q.next_attempt_at - q.created_at >= 20_000, "never an instant send");
+  await reset();
+  await db.run("UPDATE accounts SET auto_paused_at = ?, auto_pause_reason = 'test' WHERE account_id = ?", [T, A]);
+  await fan("a2", 30);
+  assert.equal(await run(), 1);
+  assert.equal((await wait())[0].status, "draft");
+  await db.run("UPDATE accounts SET send_mode = 'draft', auto_paused_at = NULL WHERE account_id = ?", [A]);
+});
