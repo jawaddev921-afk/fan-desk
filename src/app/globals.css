@@ -1186,6 +1186,16 @@ dialog.modal.sm .modal-foot { border-top: 0; padding-top: 4px; }
 .imp-foot summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .imp-foot p { margin: 6px 0 0; line-height: 1.5; }
 
+/* "Give chats to a chatter": two short questions */
+.give-set { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.give-set legend { padding: 0; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+.give-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--white-a10); background: var(--white-a03); cursor: pointer; }
+.give-opt:has(input:checked) { border-color: var(--accent); background: var(--white-a06); }
+.give-opt input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.give-opt span { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 10px; }
+.give-opt b { font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.give-set select { width: 100%; }
+
 /* Small screens: things that were squeezed or cut off */
 .name-chip { white-space: nowrap; }
 @media (max-width: 800px) {

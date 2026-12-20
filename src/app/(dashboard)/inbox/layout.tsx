@@ -1,7 +1,7 @@
 "use client";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
-import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
+import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon, UsersIcon } from "@/components/common/icons.tsx";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { AI_NAME } from "@/config/ai.ts";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -16,6 +16,8 @@ import type { FanRow } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
+import { GiveChatsDialog } from "./GiveChatsDialog.tsx";
+import { Modal } from "@/components/common/Modal.tsx";
 import { ImportStatus } from "./ImportStatus.tsx";
 import { InboxContext } from "./inbox-context.tsx";
 
@@ -53,16 +55,12 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const accountId = account?.accountId;
   const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
-  const [selectMode, setSelectMode] = useState(false);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [giveOpen, setGiveOpen] = useState(false);
   const [assignees, setAssignees] = useState<{ id: number; name: string }[]>([]);
   const [groups, setGroups] = useState<{ id: number; name: string; member_ids: number[] }[]>([]);
-  const [assignTo, setAssignTo] = useState("");
-  const [assignGroup, setAssignGroup] = useState("");
   const [assignSummary, setAssignSummary] = useState<{ name: string; id: number | null; count: number }[] | null>(null);
   const [countRows, setCountRows] = useState<FanRow[] | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
-  const [skipAssigned, setSkipAssigned] = useState(true);
   const [lastAssign, setLastAssign] = useState<{ fanIds: string[]; prev: Record<string, number | null> } | null>(null);
   const [previewAction, setPreviewAction] = useState<{ kind: "one" | "even" | "group"; fanIds: string[]; targetId: number | null; targetName: string; memberIds: number[]; memberNames: {id:number;name:string}[] } | null>(null);
   const [previewScope, setPreviewScope] = useState<string>("skip");
@@ -84,7 +82,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
       .catch(() => { setAssignees([]); setGroups([]); });
   }, [canAssign, call]);
 
-  const togglePick = (id: string) => setPicked((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   useEffect(() => {
     if (!accountId) return;
@@ -203,7 +200,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                   </div>
                 )}
               </span>
-              {canAssign && <button className={`icon-btn${selectMode ? " on" : ""}`} aria-label="Select chats" aria-pressed={selectMode} title="Select chats to give them to a chatter" onClick={() => { setSelectMode((v) => !v); setPicked(new Set()); setAssignSummary(null); }}><CheckIcon /></button>}
+              {canAssign && <button className="icon-btn" aria-label="Give chats to a chatter" title="Give chats to a chatter" onClick={() => setGiveOpen(true)}><UsersIcon /></button>}
             </div>
             <div className="list-tabs" role="group" aria-label="Chats">
               <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
@@ -220,51 +217,27 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
           {account.note && <div className="note">{account.note}</div>}
           {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
-          {canAssign && selectMode && fans && fans.length > 0 && (() => {
-            const base = countRows ?? fans ?? [];
-            const counts = assignees.map((a) => ({ ...a, count: base.filter((f) => f.assigned_user_id === a.id).length }));
-            return (
-            <div className="note bulk-assign-bar">
-                <>
-                  <span className="muted">{picked.size} selected</span>
-                  {(() => { const a = (fans ?? []).filter((f) => picked.has(f.fan_id) && f.assigned_user_id != null).length; return a > 0 ? <span className="muted">{a} already assigned</span> : null; })()}
-                  <label className="row" style={{gap:6}}><input type="checkbox" checked={skipAssigned} onChange={(e) => setSkipAssigned(e.target.checked)} /><span className="muted">Skip already assigned</span></label>
-                  <button className="ghost" onClick={() => setPicked(new Set(shown.map((f) => f.fan_id)))}>Select shown</button>
-                  <button className="ghost" onClick={() => setPicked(new Set(shown.filter((f) => !f.assigned_user_id).map((f) => f.fan_id)))}>Select unassigned</button>
-                  <button className="ghost" onClick={() => setPicked(new Set())}>Clear</button>
-                  <select aria-label="Assign to" value={assignTo} onChange={(e) => setAssignTo(e.target.value)}>
-                    <option value="">Unassigned</option>
-                    {assignees.map((a) => <option key={a.id} value={a.id}>{a.name} ({counts.find((c) => c.id === a.id)?.count ?? 0})</option>)}
-                  </select>
-                  <button className="primary" disabled={picked.size === 0} onClick={() => {
-                    const ids = [...picked];
-                    const target = assignTo ? assignees.find((a) => a.id === Number(assignTo)) : null;
-                    setPreviewScope("skip"); setPreviewAction({ kind: "one", fanIds: ids, targetId: assignTo ? Number(assignTo) : null, targetName: target?.name ?? "Unassigned", memberIds: target ? [target.id] : [], memberNames: target ? [target] : [] });
-                  }}>Assign</button>
-                  <button className="ghost" disabled={picked.size === 0 || assignees.length === 0} title="Split selected chats evenly across active team members" onClick={() => {
-                    const ids = [...picked];
-                    setPreviewScope("skip"); setPreviewAction({ kind: "even", fanIds: ids, targetId: null, targetName: "All chatters", memberIds: assignees.map((a) => a.id), memberNames: assignees });
-                  }}>Distribute evenly</button>
-                  {groups.length > 0 && (
-                    <>
-                      <select aria-label="Group" value={assignGroup} onChange={(e) => setAssignGroup(e.target.value)}>
-                        <option value="">Pick group…</option>
-                        {groups.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.member_ids.length})</option>)}
-                      </select>
-                      <button className="ghost" disabled={picked.size === 0 || !assignGroup} title="Distribute selected chats across members of this group" onClick={() => {
-                        const g = groups.find((x) => x.id === Number(assignGroup));
-                        if (!g || g.member_ids.length === 0) return;
-                        const ids = [...picked];
-                        const members = g.member_ids.map((id) => assignees.find((a) => a.id === id)).filter(Boolean) as {id:number;name:string}[];
-                        setPreviewScope("skip"); setPreviewAction({ kind: "group", fanIds: ids, targetId: null, targetName: g.name, memberIds: g.member_ids, memberNames: members });
-                      }}>Distribute to group</button>
-                    </>
-                  )}
-                  <button className="ghost" onClick={() => { setSelectMode(false); setPicked(new Set()); }}>Cancel</button>
-                </>
-            </div>
-            );
-          })()}
+          {giveOpen && (
+            <GiveChatsDialog
+              unassigned={(fans ?? []).filter((f) => !f.assigned_user_id).length}
+              shown={shown.length}
+              chatters={assignees}
+              groups={groups}
+              onClose={() => setGiveOpen(false)}
+              onReview={(c) => {
+                const pool = c.scope === "unassigned" ? (fans ?? []).filter((f) => !f.assigned_user_id) : shown;
+                const fanIds = pool.slice(0, 500).map((f) => f.fan_id); // the server takes 500 chats a round
+                const one = assignees.find((a) => a.id === c.chatterId);
+                const g = groups.find((x) => x.id === c.groupId);
+                const groupMembers = (g?.member_ids ?? []).map((id) => assignees.find((a) => a.id === id)).filter(Boolean) as { id: number; name: string }[];
+                setPreviewScope("skip");
+                if (c.kind === "one") setPreviewAction({ kind: "one", fanIds, targetId: c.chatterId, targetName: one?.name ?? "", memberIds: one ? [one.id] : [], memberNames: one ? [one] : [] });
+                else if (c.kind === "group") setPreviewAction({ kind: "group", fanIds, targetId: null, targetName: g?.name ?? "", memberIds: groupMembers.map((m) => m.id), memberNames: groupMembers });
+                else setPreviewAction({ kind: "even", fanIds, targetId: null, targetName: "All chatters", memberIds: assignees.map((a) => a.id), memberNames: assignees });
+                setGiveOpen(false);
+              }}
+            />
+          )}
           {assignSummary && (
             <div className="note bulk-assign-bar">
               <b>Assigned:</b>
@@ -302,27 +275,9 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
               ? [{ name: previewAction.targetName, id: previewAction.targetId, count: targetRows.length }]
               : previewAction.memberNames.map((m, i) => ({ name: m.name, id: m.id as number | null, count: Math.floor(targetRows.length / n) + (i < targetRows.length % n ? 1 : 0) })).filter((x) => x.count > 0);
             return (
-              <div className="tm-modal-overlay" role="dialog" aria-modal="true" aria-label="Assignment preview">
-                <div className="tm-modal tm-modal-solid">
-                  <div className="tm-modal-head">
-                    <h3>Assignment preview</h3>
-                    <button type="button" className="ghost" aria-label="Close" onClick={() => setPreviewAction(null)}>Close</button>
-                  </div>
-                  <p className="tm-muted-text">{previewAction.fanIds.length} selected · {already} already assigned · {previewAction.fanIds.length - targetRows.length} will be skipped</p>
-                  <label className="field" style={{margin:"8px 0"}}><span>Apply to</span>
-                    <select value={previewScope} onChange={(e) => setPreviewScope(e.target.value)}>
-                      <option value="skip">Only unassigned (recommended)</option>
-                      <option value="all">All selected (reassign)</option>
-                      {assignees.map((a) => <option key={a.id} value={String(a.id)}>Only chats assigned to {a.name}</option>)}
-                    </select>
-                  </label>
-                  <div className="tm-chips" style={{margin:"10px 0"}}>
-                    {plan.map((p) => <span key={`${p.id}-${p.name}`} className="tm-chip">{p.name}: {p.count}</span>)}
-                    {plan.length === 0 && <span className="tm-muted-text">Nothing will change.</span>}
-                  </div>
-                  <div className="tm-modal-actions">
-                    <button type="button" className="tm-outline-btn" onClick={() => setPreviewAction(null)}>Cancel</button>
-                    <button type="button" className="tm-primary" disabled={targetRows.length === 0} onClick={() => void (async () => {
+              <Modal size="sm" title="Assignment preview" onClose={() => setPreviewAction(null)} footer={<>
+                    <button type="button"  onClick={() => setPreviewAction(null)}>Cancel</button>
+                    <button type="button" className="primary" disabled={targetRows.length === 0} onClick={() => void (async () => {
                       if (!accountId) return;
                       const ids = targetRows.map((f) => f.fan_id);
                       const selectedRows = (fans ?? []).filter((f) => ids.includes(f.fan_id));
@@ -342,13 +297,22 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                       if (previewAction.fanIds.length - ids.length > 0) summary.push({ name: "Skipped", id: null, count: previewAction.fanIds.length - ids.length });
                       setAssignSummary(summary);
                       setPreviewAction(null);
-                      setPicked(new Set());
-                      setSelectMode(false);
                       reload();
                     })()}>Confirm assign</button>
+                  </>}>
+                  <p className="muted">{previewAction.fanIds.length} selected · {already} already assigned · {previewAction.fanIds.length - targetRows.length} will be skipped</p>
+                  <label className="field"><span>Apply to</span>
+                    <select value={previewScope} onChange={(e) => setPreviewScope(e.target.value)}>
+                      <option value="skip">Only unassigned (recommended)</option>
+                      <option value="all">All selected (reassign)</option>
+                      {assignees.map((a) => <option key={a.id} value={String(a.id)}>Only chats assigned to {a.name}</option>)}
+                    </select>
+                  </label>
+                  <div className="tm-chips">
+                    {plan.map((p) => <span key={`${p.id}-${p.name}`} className="tm-chip">{p.name}: {p.count}</span>)}
+                    {plan.length === 0 && <span className="muted">Nothing will change.</span>}
                   </div>
-                </div>
-              </div>
+              </Modal>
             );
           })()}
           <div>
@@ -356,43 +320,22 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
               <Loading />
             ) : shown.length ? (
               shown.map((f) => (
-                <div key={f.fan_id} className={selectMode ? "fan-pick-row" : undefined}>
-                  {selectMode && <input type="checkbox" aria-label={`Select ${f.name || f.username || f.fan_id}`} checked={picked.has(f.fan_id)} onChange={() => togglePick(f.fan_id)} />}
-                  {selectMode ? (
-                    <div className="fan-pick-body" onClick={() => togglePick(f.fan_id)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") togglePick(f.fan_id); }}>
-                      <FanListItem
-                        fan={f}
-                        selected={picked.has(f.fan_id)}
-                        summary={previewOf(f.last_text) || f.ai_summary || ""}
-                        unread={f.unread}
-                        tags={
-                          <>
-                            {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
-                            {f.mode === "human" && <span className="tag human">with a human</span>}
-                            {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
-                            {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
-                            {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
-                          </>
-                        }
-                      />
-                    </div>
-                  ) : (
-                    <FanListItem
-                      fan={f}
-                      selected={segment === f.fan_id}
-                      summary={previewOf(f.last_text) || f.ai_summary || ""}
-                      unread={f.unread}
-                      tags={
-                        <>
-                          {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
-                          {f.mode === "human" && <span className="tag human">with a human</span>}
-                          {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
-                          {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
-                          {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
-                        </>
-                      }
-                    />
-                  )}
+                <div key={f.fan_id}>
+                <FanListItem
+                  fan={f}
+                  selected={segment === f.fan_id}
+                  summary={previewOf(f.last_text) || f.ai_summary || ""}
+                  unread={f.unread}
+                  tags={
+                    <>
+                      {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
+                      {f.mode === "human" && <span className="tag human">with a human</span>}
+                      {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
+                      {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
+                      {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
+                    </>
+                  }
+                />
                 </div>
               ))
             ) : fans.length ? (
