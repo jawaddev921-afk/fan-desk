@@ -1155,6 +1155,16 @@ dialog.modal.sm .modal-foot { border-top: 0; padding-top: 4px; }
 @keyframes loading-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .loading-ring { animation-duration: 3s; } .loading-text i { animation: none; } }
 
+/* Skeleton: grey lines where the content will be, with a light that sweeps across (transform only) */
+.skeleton { display: grid; gap: 12px; padding: 18px; border-radius: 12px; background: var(--white-a03); }
+.sk { position: relative; display: block; height: 12px; border-radius: 6px; overflow: hidden; background: var(--white-a06); }
+.sk::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--white-a08), transparent); transform: translateX(-100%); animation: sk-sweep 1.4s ease-in-out infinite; }
+.sk-title { width: 38%; height: 16px; }
+.sk-mid { width: 72%; }
+.sk-short { width: 54%; }
+@keyframes sk-sweep { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .sk::after { animation: none; } }
+
 /* Small screens: things that were squeezed or cut off */
 .name-chip { white-space: nowrap; }
 @media (max-width: 800px) {

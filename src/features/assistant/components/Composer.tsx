@@ -10,6 +10,7 @@ import type { ItemData } from "@/features/creator/types.ts";
 import { renderMessage } from "@/features/library/schema.ts";
 import type { LibraryMessage } from "@/features/library/types.ts";
 import type { LibraryView } from "@/features/library/types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 const EMOJIS = ["\u{1F970}", "\u{1F60D}", "\u{1F618}", "\u{1F608}", "\u{1F975}", "\u{1F60B}", "\u{1F60F}", "\u{1F609}", "\u{1F604}", "\u{1F601}", "\u{1F92D}", "\u{1F972}"];
 const TONES = ["Spicy", "Innocent", "Salesy", "Engaging", "Casual", "Detailed"];
@@ -256,7 +257,7 @@ function LibraryPanel({ lib, types, setTypes, tab, setTab, filter, setFilter, on
         <button type="button" role="tab" aria-selected={tab === "recent"} className={tab === "recent" ? "on" : ""} onClick={() => setTab("recent")}>Recent</button>
         {lib?.folders.map((f) => <button key={f.id} type="button" role="tab" aria-selected={tab === f.id} className={tab === f.id ? "on" : ""} onClick={() => setTab(f.id)}>{f.name}</button>)}
       </div>
-      {lib === null ? <p className="muted lib-note">Loading…</p> : (
+      {lib === null ? <Loading /> : (
         <>
           {all.length > shown.length && <p className="muted lib-note">{all.length - shown.length} more not shown here - search to find them.</p>}
           <ul className="lib-list">

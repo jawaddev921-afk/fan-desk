@@ -6,6 +6,7 @@ import { useSession } from "@/features/accounts/components/session.tsx";
 import { FanPanel } from "@/features/inbox/components/FanPanel.tsx";
 import type { FactView, FanView, FlowInfo, FlowRunView, MessageView, PaymentView } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 type Detail = { fan: FanView; messages: MessageView[]; topPercent: number | null; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; payments: PaymentView[] };
 
@@ -30,7 +31,7 @@ export function FanDrawer({ accountId, fanId, onClose }: { accountId: string; fa
         <h3 className="grow">Fan details</h3>
         <button type="button" className="icon-link" aria-label="Close" onClick={onClose}><CloseIcon /></button>
       </div>
-      {!d ? <p className="muted">Loading…</p> : (
+      {!d ? <Loading /> : (
         <>
           <div className="fan-drawer-who"><b>{d.fan.nickname || d.fan.name || d.fan.username || d.fan.fan_id}</b>{d.fan.username && <div className="muted">@{d.fan.username}</div>}</div>
           <FanPanel fan={d.fan} facts={d.facts} flows={d.flows} flowList={d.flowList} payments={d.payments} messages={d.messages} topPercent={d.topPercent} base={base} changed={load} thumbs={() => null} />

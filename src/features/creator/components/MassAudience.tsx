@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { SearchIcon, WarnIcon } from "@/components/common/icons.tsx";
 import { useAudience } from "./useAudience.tsx";
+import { Loading } from "@/components/common/Loading.tsx";
 
 export const MAX_REACH = 100_000; // what the recording's warning says one Super Mass can reach
 export const MIN_PRICE = 3;
@@ -36,7 +37,7 @@ export function MassAudience({ accountId, caption, mediaCount, price, personaliz
       </div>
       {warnings.map((w) => <div className="sm-warn soft" role="alert" key={w}><WarnIcon /><span>{w}</span></div>)}
       <div className="sm-aud-list" role="list" aria-label="Fans who get this message">
-        {fans === null && <p className="muted">Loading fans...</p>}
+        {fans === null && <Loading label="Loading fans" />}
         {fans?.length === 0 && <p className="muted">{q ? "No fan matches that search." : "No fans to show."}</p>}
         {fans?.map((f) => {
           const name = f.name || f.username || f.id;

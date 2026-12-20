@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { enc } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import type { ShadowView } from "../types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 /** How far Jazz could be trusted on its own: its drafts of the last 30 days, and what the team did with the ones auto-send would have let go. */
 export function ShadowCard() {
@@ -26,7 +27,7 @@ export function ShadowCard() {
     <div className="card">
       <h2>Could Jazz send on its own? Last 30 days</h2>
       <div className="muted">
-        {!s ? "Loading…" : !s.drafts ? "No drafts yet. This fills in while the account is in draft mode." : (
+        {!s ? <Loading /> : !s.drafts ? "No drafts yet. This fills in while the account is in draft mode." : (
           <>
             <div>Jazz wrote {s.drafts} drafts. The safety checks would have let {s.would} of them go without a person.</div>
             {s.would > 0 && (

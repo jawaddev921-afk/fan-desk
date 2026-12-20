@@ -7,6 +7,7 @@ import { ago } from "@/lib/client/format.ts";
 import { enc } from "@/lib/client/api.ts";
 import { AI_NAME } from "@/config/ai.ts";
 import type { NotificationView } from "../types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 const TABS = [["all", "All"], ["jazz", AI_NAME], ["sales", "Sales"], ["subs", "Subscribers"], ["super", "Super Fans"]] as const;
 type Tab = (typeof TABS)[number][0];
@@ -60,7 +61,7 @@ export function NotificationsBell({ open, onToggle, onClose, accountId, accountN
           <div className="notif-head"><span>Notifications for <b>{accountName}</b></span><button type="button" className="ghost" onClick={markAll}>Mark all as read</button></div>
           <div className="notif-tabs" role="tablist">{TABS.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{label}</button>)}</div>
           <div className="notif-list">
-            {items === null ? <p className="muted">Loading…</p> : groups.length ? groups.map((g) => (
+            {items === null ? <Loading /> : groups.length ? groups.map((g) => (
               <section key={g.label}>
                 <h4>{g.label}</h4>
                 <ul>

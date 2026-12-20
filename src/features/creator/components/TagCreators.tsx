@@ -5,6 +5,7 @@ import { CheckIcon, CloseIcon, SearchIcon } from "@/components/common/icons.tsx"
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
 import type { Following } from "../types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 export type Tag = { id: number; name: string };
 const MAX_TAGS = 10;
@@ -50,7 +51,7 @@ export function TagCreators({ accountId, enabled, value, onChange }: { accountId
       </label>
       {open && (
         <div className="tagc-pop" role="listbox" aria-label="Creators you follow" aria-multiselectable="true">
-          {all === null && !failed && <p className="muted">Loading the creators you follow...</p>}
+          {all === null && !failed && <Loading label="Loading the creators you follow" />}
           {failed && <p className="muted">Could not read the creators you follow. Close this and try again.</p>}
           {all && shown.length === 0 && <p className="muted">{q ? "No creator matches that search." : "You do not follow any creators yet."}</p>}
           {shown.map((f) => (

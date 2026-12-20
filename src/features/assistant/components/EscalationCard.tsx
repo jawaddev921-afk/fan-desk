@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { enc } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import type { EscalationReasonsView } from "../types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 /** For the Account Manager: why chats went to a person lately. A reason that comes back often is an answer Jazz does not have yet. */
 export function EscalationCard() {
@@ -25,7 +26,7 @@ export function EscalationCard() {
     <div className="card">
       <h2>Why chats went to a person, last 30 days</h2>
       <div className="muted">
-        {!v ? "Loading…" : !v.items.length ? "No chat was handed to a person lately." : (
+        {!v ? <Loading /> : !v.items.length ? "No chat was handed to a person lately." : (
           <>
             {v.items.map((i) => <div key={i.reason}>{i.count}× {i.reason}</div>)}
             <div>A reason that keeps coming back is an answer Jazz does not have yet: add it in the Creator tab (Bio or Train answers).</div>

@@ -1,9 +1,19 @@
-/** The one loading state: a spinning ring with a soft glow and a label. `full` centres it on the whole screen. */
+/** The one loading state. `full` (the app opening) is a spinning ring centred on the screen; everywhere else it is a skeleton card: grey lines in the shape of the content that is coming. */
 export function Loading({ label = "Loading", full }: { label?: string; full?: boolean }) {
+  if (full) {
+    return (
+      <div className="loading full" role="status" aria-live="polite">
+        <span className="loading-ring" aria-hidden="true" />
+        <span className="loading-text">{label}<i>.</i><i>.</i><i>.</i></span>
+      </div>
+    );
+  }
   return (
-    <div className={full ? "loading full" : "loading"} role="status" aria-live="polite">
-      <span className="loading-ring" aria-hidden="true" />
-      <span className="loading-text">{label}<i>.</i><i>.</i><i>.</i></span>
+    <div className="skeleton" role="status" aria-live="polite" aria-label={label}>
+      <span className="sk sk-title" />
+      <span className="sk" />
+      <span className="sk sk-mid" />
+      <span className="sk sk-short" />
     </div>
   );
 }
