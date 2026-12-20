@@ -300,3 +300,15 @@ test("removing the key deletes the fans and messages of the account", async () =
   await accounts.deleteAccountsOfUser(user.id);
   assert.equal(await accounts.getAccount(ACCT), undefined);
 });
+
+test("resuming a paused import starts it again: a pause leaves it 'failed', which nothing restarts by itself", async () => {
+  const id = "acct_resume1";
+  await accounts.insertAccount(id, user.id, "resume", "Resume", "{}");
+  const get = async () => (await accounts.getAccount(id))!;
+  await inbox.setImportPaused(await get(), true);
+  await accounts.recordSyncError(id, "OFMAPI error: Paused by you.", null); // what the step records when it meets the pause
+  assert.equal((await get()).sync_status, "failed");
+  await inbox.setImportPaused(await get(), false);
+  const a = await get();
+  assert.deepEqual([a.sync_status, a.sync_error, a.import_paused_until], ["running", null, null]);
+});

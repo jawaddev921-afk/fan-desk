@@ -250,7 +250,10 @@ async function rosterStep(account: Account, paceMs: number): Promise<void> {
 /** The owner stops the background import of this account (it reads nothing from OnlyFans until resumed) or lets it go on, and forgets the strikes. */
 export async function setImportPaused(account: Account, paused: boolean): Promise<void> {
   if (paused) await pauseImport(account.account_id);
-  else await resumeImport(account.account_id);
+  else {
+    await resumeImport(account.account_id);
+    if (account.sync_status === "failed") await startAccountSync(account.account_id); // a pause leaves the chat import "failed", and only a finished import starts again by itself
+  }
 }
 
 /** One round for the worker: continue every running import that nobody else is working on. */
