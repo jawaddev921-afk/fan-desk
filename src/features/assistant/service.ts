@@ -448,7 +448,7 @@ async function deliver(item: OutboxItem): Promise<void> {
 
 // ---- chats that wait too long: the ladder (Team Manager after the reply target, Supervisor after twice that, Owner after four times)
 const WAIT_CHECK_MS = 30_000;
-const WAIT_MAX_AGE_MS = 2 * DAY_MS; // an older chat is history, not an alert
+const WAIT_MAX_AGE_MS = 6 * 60 * 60 * 1000; // an older chat is history, not an alert (the ladder fired long ago, and the first run must not flood the team with every old chat)
 const LADDER = [1, 2, 4]; // levels 1, 2, 3: multiples of the reply target
 
 /** Tells the right people about every chat a person has not answered in time. At most once every 30 seconds; returns how many alerts were new. */

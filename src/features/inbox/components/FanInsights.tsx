@@ -32,9 +32,10 @@ export function FillActions({ base, changed, compact }: { base: string; changed:
 }
 
 export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactView[]; base: string; changed: () => Promise<void> | void; hideFill?: boolean }) {
-  const { call, run, me } = useSession();
+  const { call, run, setFlash, me } = useSession();
   const canNotes = me?.team.permissions.includes("inbox.notes") ?? false;
   const [adding, setAdding] = useState<"" | "preference" | "note">("");
+  const [tell, setTell] = useState(false); // also pass this note to the Account Manager
   const [label, setLabel] = useState("");
   const [text, setText] = useState("");
   const [all, setAll] = useState(false); // "Show all" of what Jazz found
@@ -46,10 +47,11 @@ export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactVi
   const form = (kind: "preference" | "note") => (
     <form
       className="add-form"
-      onSubmit={(e) => { e.preventDefault(); void run(async () => { await call("POST", `${base}/facts`, { kind, label: kind === "note" ? label : undefined, text }); setText(""); setLabel(""); setAdding(""); await changed(); }); }}
+      onSubmit={(e) => { e.preventDefault(); void run(async () => { const r = await call<{ told?: number }>("POST", `${base}/facts`, { kind, label: kind === "note" ? label : undefined, text, tellAccountManager: tell }); if (tell) setFlash({ kind: "ok", text: r.told ? "Noted. The Account Manager was told." : "Noted. There is no Account Manager to tell yet." }); setText(""); setLabel(""); setTell(false); setAdding(""); await changed(); }); }}
     >
       {kind === "note" && <input aria-label="Label" placeholder="Label (Pets)" maxLength={30} value={label} onChange={(e) => setLabel(e.target.value)} />}
       <input autoFocus aria-label={kind === "note" ? "Note" : "Something he likes"} placeholder={kind === "note" ? "A dog called Moose" : "feet, voice notes"} maxLength={200} required value={text} onChange={(e) => setText(e.target.value)} />
+      <label className="check-line"><input type="checkbox" checked={tell} onChange={(e) => setTell(e.target.checked)} /> Tell the Account Manager (so Jazz learns it)</label>
       <button className="primary" type="submit">Add</button>
       <button className="ghost" type="button" onClick={() => setAdding("")}>Cancel</button>
     </form>

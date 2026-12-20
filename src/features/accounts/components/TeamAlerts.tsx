@@ -8,7 +8,7 @@ import { can, type TeamAlert, type TeamAlerts as Alerts, type TeamReplyTarget } 
 import { MoveChatsDialog } from "./MoveChatsDialog.tsx";
 import { useSession } from "./session.tsx";
 
-const WHO = ["Help asked", "Team Manager", "Supervisor", "Owner", "Reminder"]; // 0 asked for help, 1 to 3 the ladder, 4 a reminder
+const WHO = ["Help asked", "Team Manager", "Supervisor", "Owner", "Reminder", "Note"]; // 0 asked for help, 1 to 3 the ladder, 4 a reminder, 5 a chatter's note for the Account Manager
 
 const LADDER = /^(.*) has waited (\d+) minutes? for a reply\.$/; // "<fan> has waited 305 minutes for a reply."
 const REMIND = /^(.*) is waiting for your reply \((\d+) minutes?\)\.$/; // "<fan> is waiting for your reply (6 minutes)."
@@ -56,8 +56,8 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
       <div className="tm-card-head tm-card-title">
         <span className="tm-group-icon" aria-hidden="true"><BellIcon /></span>
         <div className="grow">
-          <h3 id="tm-alerts-title">{mayAssign ? "Chats waiting too long" : "Waiting for your reply"}</h3>
-          <p>Not answered within the reply target: the chatter is reminded first, then the Team Manager is told, the Supervisor after twice as long, the Owner after four times.</p>
+          <h3 id="tm-alerts-title">{mayAssign ? "Chats waiting too long" : "For you"}</h3>
+          <p>{mayAssign ? "Not answered within the reply target: the chatter is reminded first, then the Team Manager is told, the Supervisor after twice as long, the Owner after four times." : "Chats waiting for your reply, and notes chatters left for you."}</p>
         </div>
         {mayAssign && (
           <form className="tm-target" onSubmit={save}>
@@ -71,7 +71,7 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
       {alerts.unread > 0 && <div className="tm-alerts-bar"><span>{alerts.unread} unread</span><button type="button" onClick={readAll}>Mark all as read</button></div>}
 
       {alerts.items.length === 0 ? (
-        <div className="tm-empty"><b>{mayAssign ? "Nothing is waiting too long." : "Nothing is waiting for you."}</b><span>{mayAssign ? "When a chat is, it shows here and on the Team tab." : "A reminder shows here when a fan is waiting for you."}</span></div>
+        <div className="tm-empty"><b>{mayAssign ? "Nothing is waiting too long." : "Nothing is waiting for you."}</b><span>{mayAssign ? "When a chat is, it shows here and on the Team tab." : "A reminder or a note for you shows here and on the Team tab."}</span></div>
       ) : (
         <ul className="tm-leaves tm-alerts-list">
           {alerts.items.map((a) => {
@@ -86,7 +86,7 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
                   <span className="tm-muted-text">{a.accountName}, {ago(a.at)} ago</span>
                 </div>
                 <div className="tm-leave-actions">
-                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>Answer</Link>}
+                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>{a.level === 5 ? "Open chat" : "Answer"}</Link>}
                   {mayAssign && nudgeTo && <button type="button" className="tm-need-btn tm-small" disabled={nudgeTo === "chatter" && !a.heldBy} title={nudgeTo === "chatter" && !a.heldBy ? "Nobody holds this chat: give it to a chatter" : undefined} onClick={() => nudge(a)}>{nudgeTo === "chatter" ? "Nudge chatter" : "Nudge Team Manager"}</button>}
                   {mayAssign && <button type="button" className="tm-ghost-btn" onClick={() => setHanding(a)}>Reassign</button>}
                   {mayAssign && <Link className="tm-ghost-btn" href={`/inbox/${encodeURIComponent(a.fanId)}`}>Open chat</Link>}

@@ -792,3 +792,12 @@ export function asksForFacts(text: string): boolean {
 /** A fan asking for something made just for him: the creator has to confirm it, so a person answers. */
 const CUSTOM_RX = /\b(custom|personali[sz]ed (video|vid|pic|photo)|make (me )?(a|an) (video|vid)|(video|vid) (with|saying) my name|just for me)\b/i;
 export const isCustomRequest = { test: (t: string) => CUSTOM_RX.test(t) };
+
+// ---- the activity log: "taught Jazz"
+const KIND_WORD: Record<string, string> = { update: "live update", product: "product", bump: "bump message", script: "script", sample: "Train sample", fanlist: "fan list", flow: "flow" };
+/** `added script "Welcome"`: what a person changed in what Jazz knows or sells. The item's own name only, cut short; never a whole message. */
+export function taughtLine(verb: "added" | "changed" | "deleted", kind: string, data: unknown): string {
+  const d = (data ?? {}) as Record<string, unknown>;
+  const name = [d.name, d.title, d.message, d.content].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+  return `${verb} ${KIND_WORD[kind] ?? kind}${name ? ` "${name.trim().replace(/\s+/g, " ").slice(0, 40)}"` : ""}`;
+}

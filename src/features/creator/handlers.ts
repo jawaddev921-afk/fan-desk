@@ -3,9 +3,9 @@ import "server-only";
 import { z } from "zod";
 import { config } from "../../lib/config.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
-import { requireAccountAccess, requirePermission } from "../accounts/service.ts";
+import { recordEvent, requireAccountAccess, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl } from "../inbox/schema.ts";
-import { BUMP_TRIGGERS, cleanAdvanced, cleanTargeting } from "./schema.ts";
+import { BUMP_TRIGGERS, cleanAdvanced, cleanTargeting, taughtLine } from "./schema.ts";
 import { changeListMembers, followingsOf, previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
 import { bioRowOf, itemKindOf } from "./queries.ts";
 import type { ItemKind } from "./types.ts";
@@ -40,6 +40,10 @@ const CREATOR_READ = ["izzy.setup_settings", "izzy.setup_content", "izzy.turn_of
 const VAULT_READ = ["izzy.setup_content", "inbox.reply", "jazz.use", "library.use", "outbox.approve"] as const;
 const SHARED_READ = ["izzy.setup_content", "izzy.setup_settings", "workspace.fan_lists", "inbox.reply", "jazz.use", "library.use", "outbox.approve", "inbox.view"] as const;
 
+/** The activity log line "taught Jazz": who changed what Jazz knows or sells. */
+const taught = (ctx: Ctx, account: { user_id: number; account_id: string }, what: string) =>
+  recordEvent(account.user_id, ctx.user.id, "jazz.taught", what, { accountId: account.account_id });
+
 const itemBody = async (ctx: Ctx) => {
   const b = parseBody(ItemBody, await ctx.json());
   return { kind: b.kind as ItemKind, live: b.live, data: parseBody(ITEM_DATA[b.kind] as z.ZodType<unknown>, b.data, b.kind) };
@@ -52,12 +56,14 @@ export const creatorHandler: Handler = async (ctx) => {
 export const saveBioHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, "izzy.setup_content");
   await updateBio(account.account_id, parseBody(BioBody, await ctx.json()).values);
+  await taught(ctx, account, "changed the Bio");
   return { ok: true };
 };
 export const trainHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, "izzy.setup_content");
   const b = parseBody(z.object({ key: z.string().max(60), response: z.string().max(2000) }), await ctx.json());
   await updateTrain(account.account_id, b.key, b.response);
+  await taught(ctx, account, "changed a Train answer");
   return { ok: true };
 };
 export const copyBioHandler: Handler = async (ctx) => {
@@ -65,6 +71,7 @@ export const copyBioHandler: Handler = async (ctx) => {
   const b = parseBody(z.object({ fromAccountId: z.string().max(80), what: z.enum(["bio", "train"]).default("bio") }), await ctx.json());
   await requireAccountAccess({ ...ctx, params: { ...ctx.params, accountId: b.fromAccountId } }, "izzy.setup_content");
   await copyFrom(b.what, to.account_id, b.fromAccountId);
+  await taught(ctx, to, `copied the ${b.what === "bio" ? "Bio" : "Train answers"} from another creator`);
   return { ok: true };
 };
 export const flagsHandler: Handler = async (ctx) => {
@@ -93,6 +100,7 @@ export const addItemHandler: Handler = async (ctx) => {
   const b = await itemBody(ctx);
   const account = await requireAccountAccess(ctx, permForKind(b.kind));
   await createItem(account.account_id, b.kind, b.live, b.data);
+  await taught(ctx, account, taughtLine("added", b.kind, b.data));
   return { ok: true };
 };
 export const updateItemHandler: Handler = async (ctx) => {
@@ -104,6 +112,7 @@ export const updateItemHandler: Handler = async (ctx) => {
   if (storedKind !== b.kind) throw new HttpError(400, "Item kind does not match.");
   await requirePermission(ctx.user.id, permForKind(storedKind));
   await saveItem(account.account_id, id, storedKind, b.live, b.data);
+  await taught(ctx, account, taughtLine("changed", storedKind, b.data));
   return { ok: true };
 };
 export const deleteItemHandler: Handler = async (ctx) => {
@@ -112,7 +121,9 @@ export const deleteItemHandler: Handler = async (ctx) => {
   const storedKind = await itemKindOf(account.account_id, id);
   if (!storedKind) throw new HttpError(404, "Not found");
   await requirePermission(ctx.user.id, permForKind(storedKind));
+  const gone = (await itemsOf(account.account_id, storedKind)).find((i) => i.id === id);
   await removeItem(account.account_id, id);
+  await taught(ctx, account, taughtLine("deleted", storedKind, gone?.data));
   return { ok: true };
 };
 

@@ -172,3 +172,26 @@ test("a nudge goes from the person above to the one below, never sideways or up,
   await assert.rejects(nudge(sup, "n4", "manager"), /no Team Manager to nudge/);
   await assert.rejects(nudge(owner, "nope", "chatter"), /Not found/); // a chat that does not exist
 });
+
+test("only recent chats raise alerts: a chat that has waited for hours is history, so switching this on does not flood the team", async () => {
+  await fresh();
+  await svc.setReplyTarget(tm, 10);
+  await fan("old1", "human", 7 * 60); // seven hours
+  await fan("new1", "human", 5 * 60); // five hours
+  await tick(11);
+  const ids = (await svc.myAlerts(tm)).items.map((i) => i.fanId);
+  assert.deepEqual(ids, ["new1"]);
+});
+
+test("a chatter's note can be passed to the Account Managers who see the account, and nobody else", async () => {
+  await fresh();
+  const am = await member("am@esc.test", "Account Manager");
+  const note = (by: number) => svc.noteForAccountManagers(by, { ownerId: owner, accountId: A, fanId: "9", fanLabel: "Fan 9", note: "loves voice notes" });
+  assert.equal(await note(chatter), 1);
+  const got = (await svc.myAlerts(am)).items[0]!;
+  assert.deepEqual([got.level, got.text], [5, "Chatter noted about Fan 9: loves voice notes"]);
+  assert.deepEqual([(await svc.myAlerts(tm)).items.length, (await svc.myAlerts(chatter)).items.length], [0, 0]); // not the managers above, not the writer
+  assert.equal(await note(am), 0); // the Account Manager writing it is not told their own note
+  await svc.giveLeave(owner, am, { startsAt: Date.now() - 1000, endsAt: Date.now() + 86_400_000 });
+  assert.equal(await note(chatter), 0); // nobody to tell while the Account Manager is away
+});

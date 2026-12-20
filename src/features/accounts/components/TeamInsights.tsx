@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
-import { CheckIcon, ChartIcon, ClockIcon, LinkIcon, PlusIcon, ShieldIcon, TrashIcon, UserIcon } from "@/components/common/icons.tsx";
+import { ChatIcon, CheckIcon, ChartIcon, ClockIcon, FolderIcon, LinkIcon, PlusIcon, ShieldIcon, SparkIcon, TrashIcon, UserIcon } from "@/components/common/icons.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
 import { ago } from "@/lib/client/format.ts";
 import { can, type TeamActivityItem, type TeamPerformanceRow } from "../types.ts";
@@ -75,6 +75,9 @@ const ICONS: Record<string, (action: string) => React.ReactNode> = {
   member: (a) => (a.endsWith("removed") ? <TrashIcon /> : a.endsWith("approved") || a.endsWith("restored") ? <CheckIcon /> : a.endsWith("requested") ? <PlusIcon /> : <UserIcon />),
   role: () => <ShieldIcon />,
   invite: () => <LinkIcon />,
+  jazz: () => <SparkIcon />, // someone taught Jazz something
+  library: () => <FolderIcon />,
+  chat: () => <ChatIcon />, // a chat taken over
 };
 
 function ActivityLog() {

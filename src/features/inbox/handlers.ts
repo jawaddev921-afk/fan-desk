@@ -7,7 +7,7 @@ import { requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { membershipOf, parsePermissions } from "../accounts/queries.ts";
 import { addFact, assignedCount, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
-import { askForHelp, awayNow, recordEvent, requirePermission } from "../accounts/service.ts";
+import { askForHelp, awayNow, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
 import { fetchMedia, handleWebhook, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
 
@@ -112,14 +112,16 @@ export const takeoverHandler: Handler = async (ctx) => {
 export const releaseHandler: Handler = (ctx) => changeMode(ctx, "assistant", null, "izzy.turn_on_escalated");
 
 // ---- what is known about a fan: a chatter may add and remove these too
-const FactBody = z.object({ kind: z.enum(["preference", "note"]), label: z.string().trim().max(30).optional(), text: z.string().trim().min(1).max(200) });
+const FactBody = z.object({ kind: z.enum(["preference", "note"]), label: z.string().trim().max(30).optional(), text: z.string().trim().min(1).max(200), tellAccountManager: z.boolean().default(false) });
 
 export const addFactHandler: Handler = async (ctx) => {
   const { account, fan } = await fanOf(ctx, "inbox.notes");
   const b = parseBody(FactBody, await ctx.json());
   const added = await addFact(account.account_id, fan.fan_id, { kind: b.kind, label: b.kind === "note" ? b.label || null : null, text: b.text, source: "manual" }, MAX_FACTS_PER_FAN);
   if (!added) throw new HttpError(409, "That is already noted, or this fan has the most notes allowed.");
-  return { ok: true };
+  // "Tell the Account Manager": what a chatter learns about a fan is what Jazz should be taught
+  const told = b.tellAccountManager ? await noteForAccountManagers(ctx.user.id, { ownerId: account.user_id, accountId: account.account_id, fanId: fan.fan_id, fanLabel: fan.nickname || fan.name || fan.username || fan.fan_id, note: b.text }) : 0;
+  return { ok: true, told };
 };
 
 export const deleteFactHandler: Handler = async (ctx) => {
