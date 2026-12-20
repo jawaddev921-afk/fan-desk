@@ -3,7 +3,7 @@ import { Pager, usePaging } from "@/components/common/Pager.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
 import { ConfirmBox } from "@/components/common/Dialogs.tsx";
 import { useEffect, useMemo, useState } from "react";
-import { ChartIcon, MoreIcon, PencilIcon, PlayCircleIcon, PlusIcon, SearchIcon, SortIcon } from "@/components/common/icons.tsx";
+import { ChartIcon, ChatIcon, MoreIcon, PencilIcon, PlayCircleIcon, PlusIcon, SearchIcon, SortIcon } from "@/components/common/icons.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
 import { Select } from "@/components/common/Select.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
@@ -108,7 +108,7 @@ export function FlowScreen({ accountId, accountName, onEditing }: { accountId: s
           <p className="muted">Create your own flow or discover our pre-built templates</p>
           <div className="tpl-grid">
             <button type="button" className="tpl" onClick={() => void create("")}><span className="tpl-art tpl-blank" aria-hidden="true"><span className="tpl-plus"><PlusIcon /></span></span><b>Build your own flow</b><span className="muted">Start with a blank canvas and add the steps yourself.</span></button>
-            {FLOW_TEMPLATES.map((t) => <button type="button" className="tpl" key={t.id} onClick={() => void create(t.id)}><span className="tpl-art" aria-hidden="true">💬</span><b>{t.title}</b><span className="muted">{t.text}</span></button>)}
+            {FLOW_TEMPLATES.map((t) => <button type="button" className="tpl" key={t.id} onClick={() => void create(t.id)}><span className="tpl-art" aria-hidden="true"><ChatIcon /></span><b>{t.title}</b><span className="muted">{t.text}</span></button>)}
           </div>
         </Modal>
       )}

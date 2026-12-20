@@ -662,7 +662,7 @@ function GroupsPanel({ groups, members, reload }: { groups: TeamGroup[]; members
               {selectedList && <span className="tm-muted-text">{selectedList.count} fans in this list will be distributed.</span>}
               {lists.length === 0 && <span className="tm-muted-text">No fan list found for this account. Create one in Fan Lists first.</span>}
             </label>
-            <label className="row tm-group-pick"><input type="checkbox" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} /><span>Skip already assigned fans (recommended)</span></label>
+            <label className="row tm-group-pick"><input type="checkbox" className="tbl-check" checked={onlyUnassigned} onChange={(e) => setOnlyUnassigned(e.target.checked)} /><span>Skip already assigned fans (recommended)</span></label>
             <div className="tm-field">
               <span>Distribution rate (per chatter)</span>
               <div className="tm-weights">

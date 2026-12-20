@@ -1040,6 +1040,7 @@ button.mini svg { width: 14px; height: 14px; }
 .tpl:hover { border-color: var(--accent); }
 .tpl > b, .tpl > .muted { padding: 0 14px; font-size: 13px; }
 .tpl-plus, .tpl-art { display: grid; place-items: center; height: 96px; background: var(--white-a05); font-size: 34px; }
+.tpl-art > svg { width: 30px; height: 30px; color: var(--muted); }
 .tpl-plus { margin: 20px auto 6px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--white-a30); background: none; }
 @media (max-width: 800px) { .tpl-grid { grid-template-columns: 1fr; } }
 .fan-cols > * { min-width: 0; }
@@ -2510,7 +2511,6 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .tm-group .tm-chip { cursor: pointer; }
 .tm-group .tm-chip.on { background: rgb(34 211 238 / 0.12); border-color: #67e8f9; color: #0e7490; }
 .tm-group-pick { gap: 8px; align-items: center; }
-.tm-group-pick input[type=checkbox] { width: 16px; height: 16px; }
 .tm-group .tm-chip svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; }
 .tm-group-pick-name { display: inline-flex; align-items: center; gap: 8px; }
 .tm-group-pick-name svg { width: 14px; height: 14px; color: #6b7280; }
@@ -2550,6 +2550,7 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 /* Assign fan list modal */
 .tm-assign-form { gap: 14px; }
 .tm-assign-form .tm-field > span { color: var(--text); font-size: 12px; font-weight: 600; }
+.tm-assign-form .tm-field > .tm-muted-text { color: var(--tm-muted); font-weight: 400; }
 .tm-weight-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--tm-line); border-radius: 10px; background: var(--surface-2); }
 .tm-weight-user { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
 .tm-weight-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
