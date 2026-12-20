@@ -60,6 +60,7 @@ export const TEAM_PERMISSIONS = [
   "inbox.reply",
   "inbox.notes",
   "outbox.approve",
+  "inbox.take_over",
 ] as const;
 export type TeamPermission = (typeof TEAM_PERMISSIONS)[number];
 export const isTeamPermission = (v: string): v is TeamPermission => (TEAM_PERMISSIONS as readonly string[]).includes(v);
@@ -95,6 +96,10 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { id: "library.manage", permission: "library.manage", label: "Edit Message Library", help: "Add, change and delete saved messages and folders, and change the name settings. Without it a member can only use the library.", status: "live" },
       { id: "workspace.multi_account_inbox", permission: "workspace.multi_account_inbox", label: "Multi-account Inbox", help: "Work across more than one creator inbox; without it a member only opens their first assigned account.", status: "live" },
       { id: "inbox.view", permission: "inbox.view", label: "OnlyFans Inbox", help: "See chats, messages, media and purchases on assigned accounts." , status: "live" },
+      { id: "inbox.reply", permission: "inbox.reply", label: "Reply to chats", help: "Write and send replies in the chats the member holds. Only chatters answer chats.", status: "live" },
+      { id: "inbox.notes", permission: "inbox.notes", label: "Write fan notes", help: "Write down what a fan likes and set chat reminders.", status: "live" },
+      { id: "outbox.approve", permission: "outbox.approve", label: "Approve Jazz's drafts", help: "Read a draft Jazz wrote, change it if needed, and send it.", status: "live" },
+      { id: "inbox.take_over", permission: "inbox.take_over", label: "Take over a chat", help: "In an emergency, take a chat from its chatter and answer it. It is logged.", status: "live" },
       { id: "workspace.sales_data", permission: "workspace.sales_data", label: "Sales data", help: "View sales and revenue data." , status: "soon" },
       { id: "workspace.super_mass", permission: "workspace.super_mass", label: "Super Mass", help: "Build Super Mass campaigns and audiences (sending is not built yet).", status: "live" },
       { id: "workspace.view_activity_log", permission: "workspace.view_activity_log", label: "View Workspace Activity Log", help: "See who changed roles, members and invites in this workspace.", status: "live" },
@@ -175,6 +180,8 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
 ];
 
 const ALL = TEAM_PERMISSIONS;
+/** Answering chats is the chatters' job: only they hold these (the Owner holds everything). */
+const CHATTER_ONLY: readonly TeamPermission[] = ["inbox.reply", "inbox.notes", "outbox.approve"];
 
 /** Built-in roles, in the video's row order (custom roles follow them). */
 export const BUILTIN_ROLES: readonly { name: string; permissions: readonly TeamPermission[] }[] = [
@@ -188,7 +195,7 @@ export const BUILTIN_ROLES: readonly { name: string; permissions: readonly TeamP
   {
     name: "Account Manager",
     permissions: [
-      "workspace.automations", "workspace.fan_lists", "jazz.use", "library.use", "library.manage", "workspace.multi_account_inbox", "workspace.all_creators", "inbox.view", "inbox.reply", "inbox.notes", "outbox.approve", "workspace.super_mass",
+      "workspace.automations", "workspace.fan_lists", "jazz.use", "library.use", "library.manage", "workspace.multi_account_inbox", "workspace.all_creators", "inbox.view", "workspace.super_mass",
       "izzy.chat_monitoring", "izzy.setup_content", "izzy.setup_settings", "izzy.turn_off", "izzy.turn_on_escalated", "izzy.turn_on_time_wasters",
     ],
   },
@@ -202,7 +209,7 @@ export const BUILTIN_ROLES: readonly { name: string; permissions: readonly TeamP
   },
   {
     name: "Supervisor",
-    permissions: [...ALL],
+    permissions: ALL.filter((p) => !CHATTER_ONLY.includes(p)), // sees and manages everything, but chatters answer the chats (a Supervisor takes one over in an emergency: inbox.take_over)
   },
   { name: "Owner", permissions: [...ALL] },
 ];

@@ -13,6 +13,7 @@ import { FanPanel } from "@/features/inbox/components/FanPanel.tsx";
 import { lockedLabel, readMessage } from "@/features/inbox/schema.ts";
 import { CloseIcon, HourglassIcon, LinkIcon, LockIcon, SearchIcon, UsersIcon, VideoIcon } from "@/components/common/icons.tsx";
 import { Nickname } from "@/features/inbox/components/Nickname.tsx";
+import { ManagerStrip } from "./ManagerStrip.tsx";
 import type { FanDetail } from "@/app/api/_lib/views.ts";
 import type { MediaView, MessageView } from "@/features/inbox/types.ts";
 import { Avatar } from "@/components/common/Avatar.tsx";
@@ -90,7 +91,11 @@ export function Conversation({ fanId }: { fanId: string }) {
   if (!detail) return <Loading />;
   const { fan, messages } = detail;
   const perms = me?.team.permissions ?? [];
-  const canReply = perms.includes("inbox.reply");
+  const canTakeOver = perms.includes("inbox.take_over");
+  const canAssign = perms.includes("team.assign_creators");
+  const canReply = perms.includes("inbox.reply") || (canTakeOver && fan.assigned_user_id === me?.userId); // someone who only takes over answers a chat once it is theirs
+  const myRole = me?.role === "owner" ? "Owner" : (me?.team.role ?? "");
+  const nudgeTo = myRole === "Team Manager" ? "chatter" : myRole === "Supervisor" || myRole === "Owner" ? "manager" : null;
   const canJazz = perms.includes("jazz.use");
   const canNotes = perms.includes("inbox.notes");
   const canApprove = perms.includes("outbox.approve");
@@ -218,7 +223,9 @@ export function Conversation({ fanId }: { fanId: string }) {
           }}
         />
       ) : (
-        <div className="composer-locked">You can read this chat. Replying needs the “Reply and take over chats” permission from your team owner.</div>
+        canAssign || canTakeOver
+          ? <ManagerStrip accountId={accountId ?? ""} fanId={fanId} base={base} holder={fan.assigned_name ?? null} holderId={fan.assigned_user_id ?? null} canAssign={canAssign} canTakeOver={canTakeOver} nudgeTo={nudgeTo} onChanged={afterChange} />
+          : <div className="composer-locked">You can read this chat. Chatters answer chats.</div>
       )}
       </div>
       <FanPanel fan={fan} facts={detail.facts} flows={detail.flows} flowList={detail.flowList} payments={detail.payments} messages={messages} topPercent={detail.topPercent} base={base} changed={load}

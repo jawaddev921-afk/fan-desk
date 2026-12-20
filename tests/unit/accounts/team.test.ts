@@ -82,26 +82,26 @@ test("a member's role and permission checkboxes are saved and checked on each ac
   await svc.approveMember(other, limited, [A3], "Analyst", ["inbox.view"]);
   const saved = (await q.membersOf(other)).find((m) => m.user_id === limited);
   assert.equal(saved?.role, "Analyst");
-  // OnlyFans Inbox access implies the inbox action keys so the video matrix stays the source of truth.
-  assert.deepEqual(saved?.permissions, ["inbox.view", "inbox.reply", "inbox.notes", "outbox.approve"]);
+  // seeing the inbox is only that: no replying, notes or approving come with it
+  assert.deepEqual(saved?.permissions, ["inbox.view"]);
   assert.equal((await q.accessibleAccount(limited, A3, "inbox.view"))?.account_id, A3);
   assert.equal(await q.accessibleAccount(limited, A3, "jazz.use"), undefined);
-  // Saving again with inbox-related keys keeps the full inbox set; unknown keys are ignored.
+  // replying and approving need to see the chat, so they bring "OnlyFans Inbox"; nothing else is added
   await svc.approveMember(other, limited, [A3], "Chatter", ["inbox.reply", "outbox.approve"]);
   const changed = (await q.membersOf(other)).find((m) => m.user_id === limited);
   assert.equal(changed?.role, "Chatter");
-  assert.deepEqual(changed?.permissions, ["inbox.view", "inbox.reply", "inbox.notes", "outbox.approve"]);
+  assert.deepEqual(changed?.permissions, ["inbox.view", "inbox.reply", "outbox.approve"]);
   assert.equal((await q.accessibleAccount(limited, A3, "inbox.reply"))?.account_id, A3);
   assert.equal(await q.accessibleAccount(limited, A3, "jazz.use"), undefined);
   // unknown keys are ignored by normalization (older rows stay usable)
   await svc.approveMember(other, limited, [A3], "Chatter", ["inbox.view", "made.up"]);
   const afterUnknown = (await q.membersOf(other)).find((m) => m.user_id === limited);
-  assert.deepEqual(afterUnknown?.permissions, ["inbox.view", "inbox.reply", "inbox.notes", "outbox.approve"]);
+  assert.deepEqual(afterUnknown?.permissions, ["inbox.view"]);
 });
 
 test("a role table edit really removes access: no permission is silently put back", async () => {
   const role = await svc.createTeamRole(owner, { name: "Reader", permissions: ["inbox.view"] });
-  assert.deepEqual(role.permissions, ["inbox.view", "inbox.reply", "inbox.notes", "outbox.approve"]); // the inbox set travels together
+  assert.deepEqual(role.permissions, ["inbox.view"]); // a reader only reads
   const noInbox = await svc.updateTeamRole(owner, role.id, { permissions: ["jazz.use"] }); // what the table sends when "OnlyFans Inbox" is unticked
   assert.deepEqual(noInbox.permissions, ["jazz.use"]);
   const stored = (await q.rolesOf(owner)).find((r) => r.id === role.id);
@@ -358,4 +358,42 @@ test("the assignment overview counts every chat on the server, lists each chatte
   assert.deepEqual(r.by.find((x) => x.id === bo), { id: bo, name: "Bo", count: 0 }); // a chatter with none is still listed
   assert.ok(r.by.every((x) => x.id !== owner)); // managers are not chatters
   await assert.rejects(async () => inboxH.assignmentOverviewHandler(ctx(ada)), /Not found|do not have permission/); // a chatter does not hand out chats
+});
+
+test("chatters answer chats: no other built-in role may reply, notes or approve, and a Supervisor takes a chat over (logged) before answering it", async () => {
+  const types = await import("../../../src/features/accounts/types.ts");
+  const inboxH = await import("../../../src/features/inbox/handlers.ts");
+  const perms = (role: string) => types.BUILTIN_ROLES.find((r) => r.name === role)!.permissions;
+  const answers = ["inbox.reply", "inbox.notes", "outbox.approve"] as const;
+  assert.ok(answers.every((p) => perms("Chatter").includes(p)));
+  for (const role of ["Account Manager", "Team Manager", "Supervisor"]) {
+    assert.ok(perms(role).includes("inbox.view"), `${role} sees chats`);
+    assert.ok(answers.every((p) => !perms(role).includes(p)), `${role} does not answer them`);
+  }
+  assert.ok(perms("Supervisor").includes("inbox.take_over") && !perms("Team Manager").includes("inbox.take_over") && !perms("Chatter").includes("inbox.take_over"));
+
+  const A12 = "acct_llllllllllllllllllllll";
+  await q.insertAccount(A12, owner, "a12", "A12", "{}");
+  await db.run("INSERT INTO users (email, pw_hash, name, created_at) VALUES ('ca@t.test','x','Cara',1), ('su@t.test','x','Sue',1), ('ma@t.test','x','Max',1), ('tmm@t.test','x','Tom',1)");
+  const [cara, sue, max, tom] = [await id("ca@t.test"), await id("su@t.test"), await id("ma@t.test"), await id("tmm@t.test")];
+  for (const [u, role] of [[cara, "Chatter"], [sue, "Supervisor"], [max, "Account Manager"], [tom, "Team Manager"]] as const) {
+    await svc.joinTeam(u, await svc.teamInvite(owner));
+    await svc.approveMember(owner, u, [A12], role);
+  }
+  await db.run("INSERT INTO fans (account_id, fan_id, username, name, last_message_at, assigned_user_id) VALUES (?, '5001', 'u5001', 'Fan 5001', 1000, ?)", [A12, cara]);
+  const ctx = (userId: number) => ({ user: { id: userId, email: `u${userId}@t.test`, name: null }, params: { accountId: A12, fanId: "5001" }, json: async () => ({}), text: async () => "", headers: new Headers(), req: new Request("http://x"), url: new URL("http://x") });
+  const mayOpenToReply = async (u: number) => !!(await q.accessibleAccount(u, A12, ["inbox.reply", "inbox.take_over"])); // the reply endpoint's door
+
+  assert.deepEqual([await mayOpenToReply(cara), await mayOpenToReply(sue), await mayOpenToReply(max), await mayOpenToReply(tom)], [true, true, false, false]); // an Account Manager and a Team Manager are turned away
+  await svc.assertMayReply(cara, cara); // the chatter answers her own chat
+  await assert.rejects(svc.assertMayReply(sue, cara), /Take this chat over first/); // a Supervisor does not answer someone else's chat
+  await assert.rejects(async () => inboxH.takeOverChatHandler(ctx(tom))); // a Team Manager cannot take a chat over either
+
+  await inboxH.takeOverChatHandler(ctx(sue));
+  const fan = await db.one<{ assigned_user_id: number; mode: string }>("SELECT assigned_user_id, mode FROM fans WHERE account_id = ? AND fan_id = '5001'", [A12]);
+  assert.deepEqual([fan?.assigned_user_id, fan?.mode], [sue, "human"]); // the chat is hers now, and goes to a person
+  const log = (await svc.teamActivity(owner))[0]!;
+  assert.deepEqual([log.action, log.severity, log.accountId, log.fanId], ["chat.taken_over", "important", A12, "5001"]);
+  assert.match(log.detail, /took over Fan 5001 from Cara/);
+  await svc.assertMayReply(sue, fan!.assigned_user_id); // now she may answer it
 });

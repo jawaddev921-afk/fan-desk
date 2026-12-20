@@ -5,7 +5,7 @@ import { config } from "../../lib/config.ts";
 import { safeEqual } from "../../lib/crypto.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { accessibleAccount, membershipOf, parsePermissions } from "../accounts/queries.ts";
-import { requireAccountAccess, requireConnection } from "../accounts/service.ts";
+import { assertMayReply, requireAccountAccess, requireConnection } from "../accounts/service.ts";
 import { purgeExpiredSessions, rateLimit } from "../auth/service.ts";
 import { getFan, setAssigned, setFanMode } from "../inbox/queries.ts";
 import { z } from "zod";
@@ -69,9 +69,11 @@ export const regenerateHandler: Handler = async (ctx) => {
 };
 
 export const replyHandler: Handler = async (ctx) => {
-  const account = await requireAccountAccess(ctx, "inbox.reply");
+  const account = await requireAccountAccess(ctx, ["inbox.reply", "inbox.take_over"]);
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
   await assertAssigned(ctx.user.id, fan);
+  // Chatters answer chats. Someone who may only take a chat over answers it only once it is theirs.
+  await assertMayReply(ctx.user.id, fan.assigned_user_id ?? null);
   const body = parseBody(ReplyBody, await ctx.json());
   const text = body.text.trim();
   if (!text && !body.media.length) throw new HttpError(400, "Write a message or attach media first.");

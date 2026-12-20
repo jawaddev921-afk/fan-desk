@@ -2714,3 +2714,9 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .team-page .tm-ghost-btn:hover { border-color: rgb(34 211 238 / 0.45); }
 .team-page .tm-leave-actions { align-items: center; }
 .team-page .tm-need-btn:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
+
+/* Inbox: what a manager sees where a chatter has the reply box */
+.manager-strip { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-top: 1px solid var(--line); background: var(--surface2); }
+.manager-strip .ms-text { display: grid; gap: 2px; font-size: 13px; }
+.manager-strip .ms-text span { color: var(--muted); font-size: 12px; }
+.manager-strip .ms-actions { display: flex; gap: 8px; flex-wrap: wrap; }

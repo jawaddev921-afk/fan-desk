@@ -7,7 +7,7 @@ import { requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { membershipOf, parsePermissions } from "../accounts/queries.ts";
 import { addFact, assignedCount, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
-import { askForHelp, awayNow, requirePermission } from "../accounts/service.ts";
+import { askForHelp, awayNow, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
 import { fetchMedia, handleWebhook, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
 
@@ -283,4 +283,17 @@ export const assignmentOverviewHandler: Handler = async (ctx) => {
   const unassigned = held.get(null) ?? 0;
   const assigned = counts.filter((c) => c.user_id !== null).reduce((n, c) => n + c.n, 0);
   return { total: unassigned + assigned, assigned, unassigned, by };
+};
+
+/**
+ * Emergency: a Supervisor or the Owner takes a chat from its chatter and answers it. The chat becomes theirs, it goes to a person, and the log says who took what from whom.
+ * Chatters answer chats; this is the exception, and it leaves a trace.
+ */
+export const takeOverChatHandler: Handler = async (ctx) => {
+  const { account, fan } = await fanOf(ctx, "inbox.take_over");
+  await setFanMode(account.account_id, fan.fan_id, "human", "taken over by a manager");
+  await setAssigned(account.account_id, fan.fan_id, ctx.user.id, ctx.user.id);
+  const label = fan.nickname || fan.name || fan.username || fan.fan_id;
+  await recordEvent(account.user_id, ctx.user.id, "chat.taken_over", `took over ${label}${fan.assigned_name ? ` from ${fan.assigned_name}` : " (nobody held it)"}`, { accountId: account.account_id, fanId: fan.fan_id, severity: "important" });
+  return { ok: true };
 };

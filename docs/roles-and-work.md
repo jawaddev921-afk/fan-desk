@@ -19,6 +19,16 @@ Owner
 
 Account Manager and Team Manager are peers. They never manage each other.
 
+## The rule that settles who answers a late chat
+
+**Chatters answer chats. Everyone else manages the person below them.**
+
+- A Chatter reads, replies, writes notes and approves Jazz's drafts. Nobody else is given those three permissions.
+- A Team Manager sees chats, and manages the chatters: nudge the chatter who holds a late chat, or give it to another chatter.
+- A Supervisor sees chats, nudges the Team Manager, and in an emergency takes a chat over (it becomes theirs and the log says who took what from whom).
+- The Owner holds everything, so a one-person workspace works.
+- News goes up the ladder (chatter, Team Manager, Supervisor, Owner). Work goes down it, one rung at a time.
+
 ## Who owns which object
 
 | Object | Owner role | Others |

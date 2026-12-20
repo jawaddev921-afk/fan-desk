@@ -718,10 +718,13 @@ function RolePermissions({ roles, setRoles, reload }: { roles: TeamRole[]; setRo
   const toggle = (role: TeamRole, col: PermissionColumn) => {
     if (!col.permission || role.name === "Owner") return;
     const next = new Set<TeamPermission>(role.permissions);
-    // The server ties reply/notes/approve to OnlyFans Inbox (normalizePermissions): flip them together or an untick is undone.
-    const group: TeamPermission[] = col.permission === "inbox.view" ? ["inbox.view", "inbox.reply", "inbox.notes", "outbox.approve"] : [col.permission];
+    // Replying, notes, approving and taking over need to see the chat: ticking one adds "OnlyFans Inbox", and unticking "OnlyFans Inbox" removes them.
+    const needsView: TeamPermission[] = ["inbox.reply", "inbox.notes", "outbox.approve", "inbox.take_over"];
     const on = next.has(col.permission);
-    for (const p of group) (on ? next.delete(p) : next.add(p));
+    if (on) next.delete(col.permission);
+    else next.add(col.permission);
+    if (col.permission === "inbox.view" && on) for (const p of needsView) next.delete(p);
+    if (needsView.includes(col.permission) && !on) next.add("inbox.view");
     const permissions = sorted([...next]);
     setRoles(roles.map((r) => (r.id === role.id ? { ...r, permissions } : r)));
     void run(async () => {

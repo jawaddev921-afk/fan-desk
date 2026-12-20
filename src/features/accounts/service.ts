@@ -188,21 +188,13 @@ export async function joinTeam(userId: number, token: string): Promise<void> {
 
 const PERMISSION_ORDER = (list: readonly TeamPermission[]): TeamPermission[] => TEAM_PERMISSIONS.filter((p) => list.includes(p));
 
-/** Validate and order a permission list. Unknown keys are ignored (keeps older saved rows usable).
- *  Fan Desk inbox actions (reply/notes/approve) follow OnlyFans Inbox access so the visible
- *  video matrix stays the source of truth without breaking server-side gates. */
+/** Validate and order a permission list. Unknown keys are ignored (keeps older saved rows usable). Replying, notes and approving need to see the chat, so they bring `inbox.view` with them; seeing a chat gives none of them. */
 function normalizePermissions(raw: readonly string[]): TeamPermission[] {
   const chosen = new Set<TeamPermission>();
   for (const p of raw) {
     if (isTeamPermission(p)) chosen.add(p);
   }
-  const inboxRelated = chosen.has("inbox.view") || chosen.has("inbox.reply") || chosen.has("inbox.notes") || chosen.has("outbox.approve");
-  if (inboxRelated) {
-    chosen.add("inbox.view");
-    chosen.add("inbox.reply");
-    chosen.add("inbox.notes");
-    chosen.add("outbox.approve");
-  }
+  if (chosen.has("inbox.reply") || chosen.has("inbox.notes") || chosen.has("outbox.approve") || chosen.has("inbox.take_over")) chosen.add("inbox.view");
   return PERMISSION_ORDER([...chosen]);
 }
 
@@ -700,6 +692,18 @@ async function requireAccount(ctx: Ctx) {
 }
 
 /** Resolve the workspace owner for this action. Owners pass as themselves; active members must hold any of the named permissions. */
+/** Does this person hold the permission? (The owner, who has no membership, holds everything.) */
+async function mayDo(userId: number, permission: TeamPermission): Promise<boolean> {
+  const m = await membershipOf(userId);
+  if (!m) return true;
+  return m.status === "active" && parsePermissions(m.permissions).includes(permission);
+}
+
+/** Chatters answer chats. Someone who may only take a chat over (a Supervisor) answers it once it is theirs. */
+export async function assertMayReply(userId: number, heldBy: number | null): Promise<void> {
+  if (!(await mayDo(userId, "inbox.reply")) && heldBy !== userId) throw new HttpError(403, "Take this chat over first.");
+}
+
 export async function requirePermission(userId: number, permission: TeamPermission | readonly TeamPermission[]): Promise<number> {
   const wanted = (Array.isArray(permission) ? permission : [permission]) as readonly TeamPermission[];
   const m = await membershipOf(userId);
