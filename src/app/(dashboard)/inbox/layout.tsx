@@ -1,7 +1,7 @@
 "use client";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
-import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon, UsersIcon } from "@/components/common/icons.tsx";
+import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { AI_NAME } from "@/config/ai.ts";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -16,8 +16,6 @@ import type { FanRow } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
-import { GiveChatsDialog } from "./GiveChatsDialog.tsx";
-import { Modal } from "@/components/common/Modal.tsx";
 import { ImportStatus } from "./ImportStatus.tsx";
 import { InboxContext } from "./inbox-context.tsx";
 
@@ -55,15 +53,10 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const accountId = account?.accountId;
   const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
-  const [giveOpen, setGiveOpen] = useState(false);
   const [assignees, setAssignees] = useState<{ id: number; name: string }[]>([]);
   const [groups, setGroups] = useState<{ id: number; name: string; member_ids: number[] }[]>([]);
-  const [assignSummary, setAssignSummary] = useState<{ name: string; id: number | null; count: number }[] | null>(null);
   const [countRows, setCountRows] = useState<FanRow[] | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
-  const [lastAssign, setLastAssign] = useState<{ fanIds: string[]; prev: Record<string, number | null> } | null>(null);
-  const [previewAction, setPreviewAction] = useState<{ kind: "one" | "even" | "group"; fanIds: string[]; targetId: number | null; targetName: string; memberIds: number[]; memberNames: {id:number;name:string}[] } | null>(null);
-  const [previewScope, setPreviewScope] = useState<string>("skip");
 
   useEffect(() => {
     if (!me) return;
@@ -200,7 +193,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                   </div>
                 )}
               </span>
-              {canAssign && <button className="icon-btn" aria-label="Give chats to a chatter" title="Give chats to a chatter" onClick={() => setGiveOpen(true)}><UsersIcon /></button>}
             </div>
             <div className="list-tabs" role="group" aria-label="Chats">
               <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
@@ -217,104 +209,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
           {account.note && <div className="note">{account.note}</div>}
           {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
-          {giveOpen && (
-            <GiveChatsDialog
-              unassigned={(fans ?? []).filter((f) => !f.assigned_user_id).length}
-              shown={shown.length}
-              chatters={assignees}
-              groups={groups}
-              onClose={() => setGiveOpen(false)}
-              onReview={(c) => {
-                const pool = c.scope === "unassigned" ? (fans ?? []).filter((f) => !f.assigned_user_id) : shown;
-                const fanIds = pool.slice(0, 500).map((f) => f.fan_id); // the server takes 500 chats a round
-                const one = assignees.find((a) => a.id === c.chatterId);
-                const g = groups.find((x) => x.id === c.groupId);
-                const groupMembers = (g?.member_ids ?? []).map((id) => assignees.find((a) => a.id === id)).filter(Boolean) as { id: number; name: string }[];
-                setPreviewScope("skip");
-                if (c.kind === "one") setPreviewAction({ kind: "one", fanIds, targetId: c.chatterId, targetName: one?.name ?? "", memberIds: one ? [one.id] : [], memberNames: one ? [one] : [] });
-                else if (c.kind === "group") setPreviewAction({ kind: "group", fanIds, targetId: null, targetName: g?.name ?? "", memberIds: groupMembers.map((m) => m.id), memberNames: groupMembers });
-                else setPreviewAction({ kind: "even", fanIds, targetId: null, targetName: "All chatters", memberIds: assignees.map((a) => a.id), memberNames: assignees });
-                setGiveOpen(false);
-              }}
-            />
-          )}
-          {assignSummary && (
-            <div className="note bulk-assign-bar">
-              <b>Assigned:</b>
-              {assignSummary.map((s) => (
-                <button key={`${s.id}-${s.name}`} type="button" className="ghost tm-count-pill" onClick={() => { if (s.id) { setAssignedFilter("user"); setAssignedTo(String(s.id)); } else { setAssignedFilter("unassigned"); setAssignedTo(""); } }}>
-                  {s.name}: {s.count}
-                </button>
-              ))}
-              {lastAssign && (
-                <button className="ghost" onClick={() => void (async () => {
-                  if (!accountId || !lastAssign) return;
-                  const entries = Object.entries(lastAssign.prev);
-                  const byTarget = new Map<string, string[]>();
-                  for (const [fanId, uid] of entries) {
-                    const k = uid == null ? "null" : String(uid);
-                    byTarget.set(k, [...(byTarget.get(k) ?? []), fanId]);
-                  }
-                  for (const [k, fanIds] of byTarget) {
-                    await call("POST", `/api/accounts/${enc(accountId)}/fans/assign`, { fanIds, assignedUserId: k === "null" ? null : Number(k), onlyUnassigned: false });
-                  }
-                  setAssignSummary(null);
-                  setLastAssign(null);
-                  reload();
-                })()}>Undo last assign</button>
-              )}
-              <button className="ghost" onClick={() => setAssignSummary(null)}>Dismiss</button>
-            </div>
-          )}
-          {previewAction && (() => {
-            const rows = (fans ?? []).filter((f) => previewAction.fanIds.includes(f.fan_id));
-            const already = rows.filter((f) => f.assigned_user_id != null).length;
-            const targetRows = previewScope === "skip" ? rows.filter((f) => f.assigned_user_id == null) : previewScope === "all" ? rows : rows.filter((f) => String(f.assigned_user_id ?? "") === previewScope);
-            const n = previewAction.memberNames.length || 1;
-            const plan = previewAction.kind === "one"
-              ? [{ name: previewAction.targetName, id: previewAction.targetId, count: targetRows.length }]
-              : previewAction.memberNames.map((m, i) => ({ name: m.name, id: m.id as number | null, count: Math.floor(targetRows.length / n) + (i < targetRows.length % n ? 1 : 0) })).filter((x) => x.count > 0);
-            return (
-              <Modal size="sm" title="Assignment preview" onClose={() => setPreviewAction(null)} footer={<>
-                    <button type="button"  onClick={() => setPreviewAction(null)}>Cancel</button>
-                    <button type="button" className="primary" disabled={targetRows.length === 0} onClick={() => void (async () => {
-                      if (!accountId) return;
-                      const ids = targetRows.map((f) => f.fan_id);
-                      const selectedRows = (fans ?? []).filter((f) => ids.includes(f.fan_id));
-                      const prev: Record<string, number | null> = {};
-                      for (const r of selectedRows) prev[r.fan_id] = r.assigned_user_id ?? null;
-                      const body = previewAction.kind === "one"
-                        ? { fanIds: ids, assignedUserId: previewAction.targetId, onlyUnassigned: false }
-                        : { fanIds: ids, assignToUserIds: previewAction.memberIds, onlyUnassigned: false };
-                      const res = await call<{ count: number; skipped?: number }>("POST", `/api/accounts/${enc(accountId)}/fans/assign`, body);
-                      setLastAssign({ fanIds: ids, prev });
-                      const total = res.count ?? 0;
-                      const members = previewAction.kind === "one" ? [{ id: previewAction.targetId, name: previewAction.targetName }] : previewAction.memberNames;
-                      const nn = members.length || 1;
-                      const summary: { name: string; id: number | null; count: number }[] = previewAction.kind === "one"
-                        ? [{ name: previewAction.targetName, id: previewAction.targetId, count: total }]
-                        : members.map((m, i) => ({ name: m.name, id: m.id, count: Math.floor(total / nn) + (i < total % nn ? 1 : 0) })).filter((x) => x.count > 0);
-                      if (previewAction.fanIds.length - ids.length > 0) summary.push({ name: "Skipped", id: null, count: previewAction.fanIds.length - ids.length });
-                      setAssignSummary(summary);
-                      setPreviewAction(null);
-                      reload();
-                    })()}>Confirm assign</button>
-                  </>}>
-                  <p className="muted">{previewAction.fanIds.length} selected · {already} already assigned · {previewAction.fanIds.length - targetRows.length} will be skipped</p>
-                  <label className="field"><span>Apply to</span>
-                    <select value={previewScope} onChange={(e) => setPreviewScope(e.target.value)}>
-                      <option value="skip">Only unassigned (recommended)</option>
-                      <option value="all">All selected (reassign)</option>
-                      {assignees.map((a) => <option key={a.id} value={String(a.id)}>Only chats assigned to {a.name}</option>)}
-                    </select>
-                  </label>
-                  <div className="tm-chips">
-                    {plan.map((p) => <span key={`${p.id}-${p.name}`} className="tm-chip">{p.name}: {p.count}</span>)}
-                    {plan.length === 0 && <span className="muted">Nothing will change.</span>}
-                  </div>
-              </Modal>
-            );
-          })()}
           <div>
             {fans === null ? (
               <Loading />
