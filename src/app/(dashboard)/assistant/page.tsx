@@ -3,6 +3,7 @@ import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx"
 import { AI_NAME } from "@/config/ai.ts";
 import { AiEngineCard } from "@/features/accounts/components/AiEngineCard.tsx";
 import { SettingsForm } from "@/features/accounts/components/SettingsForm.tsx";
+import { EscalationCard } from "@/features/assistant/components/EscalationCard.tsx";
 import { ShadowCard } from "@/features/assistant/components/ShadowCard.tsx";
 import { UsageCard } from "@/features/assistant/components/UsageCard.tsx";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
@@ -18,6 +19,7 @@ export default function AssistantPage() {
       <AiEngineCard />
       <div className="note">{AI_NAME} writes drafts in the creator&apos;s voice; a person approves each one before it is sent. When a fan tips, buys, or asks whether they are talking to a bot, the chat is handed to a human.</div>
       <SettingsForm />
+      <div className="mt14"><EscalationCard /></div>
       <div className="mt14"><ShadowCard /></div>
       <div className="mt14"><UsageCard /></div>
     </div>

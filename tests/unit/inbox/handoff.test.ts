@@ -49,3 +49,18 @@ test("a chatter who gives himself a chat is not told, and a chat with nothing sp
   assert.equal(await svc.handOffChat(chatter, chatter, { ownerId: owner, accountId: A, fanId: "f2", summary: "x" }), 0);
   assert.equal(await inbox.handoffSummary(A, (await inboxQ.getFan(A, "f2"))!), "kim.");
 });
+
+test("the Account Manager sees why chats went to a person: the same reason counted together, most common first, only this account and the last 30 days", async () => {
+  const DAY = 86_400_000;
+  const log = (account: string, detail: string, ago = 0) => db.run("INSERT INTO team_activity (owner_id, actor_id, action, detail, created_at, account_id, severity) VALUES (?, NULL, 'fan.escalated', ?, ?, ?, 'important')", [owner, detail, Date.now() - ago, account]);
+  await log(A, "Sam: asked for a custom video");
+  await log(A, "Kim: Asked for a custom video.");
+  await log(A, "Lee: custom   video asked for"); // a different wording stays its own line
+  await log(A, "Max: wants to meet in person");
+  await log(A, "Old: asked for a custom video", 40 * DAY); // too old
+  await log("acct_other", "Zed: asked for a custom video"); // another account
+  const got = await svc.escalationReasons(owner, A);
+  assert.equal(got[0]!.reason.toLowerCase(), "asked for a custom video"); // the most common first, "Asked…." and "asked…" counted together
+  assert.equal(got[0]!.count, 2);
+  assert.deepEqual(got.slice(1).map((g) => [g.reason.toLowerCase(), g.count]).sort(), [["custom video asked for", 1], ["wants to meet in person", 1]]);
+});

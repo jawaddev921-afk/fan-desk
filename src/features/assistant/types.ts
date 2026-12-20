@@ -14,5 +14,8 @@ export type UsageView = {
   estimatedCostUsd: number;
 };
 
+/** Why chats went to a person in the last `days` days, the same reason counted together. */
+export type EscalationReasonsView = { days: number; items: { reason: string; count: number; lastAt: number }[] };
+
 /** Shadow mode: Jazz's drafts of the last `days` days and what auto-send would have done with them. */
 export type ShadowView = { days: number; drafts: number; would: number; same: number; edited: number; rejected: number; open: number };

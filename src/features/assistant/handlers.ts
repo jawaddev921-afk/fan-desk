@@ -5,7 +5,7 @@ import { config } from "../../lib/config.ts";
 import { safeEqual } from "../../lib/crypto.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { accessibleAccount, membershipOf, parsePermissions } from "../accounts/queries.ts";
-import { assertMayReply, requireAccountAccess, requireConnection } from "../accounts/service.ts";
+import { assertMayReply, escalationReasons, requireAccountAccess, requireConnection } from "../accounts/service.ts";
 import { purgeExpiredSessions, rateLimit } from "../auth/service.ts";
 import { getFan, setAssigned, setFanMode } from "../inbox/queries.ts";
 import { z } from "zod";
@@ -62,6 +62,11 @@ export const usageHandler: Handler = async (ctx) => {
 export const shadowHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, ["izzy.chat_monitoring", "izzy.setup_settings"]);
   return { days: 30, ...(await shadowReport(account.account_id)) };
+};
+
+export const escalationReasonsHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["izzy.setup_content", "izzy.chat_monitoring"]);
+  return { days: 30, items: await escalationReasons(account.user_id, account.account_id) };
 };
 
 export const regenerateHandler: Handler = async (ctx) => {

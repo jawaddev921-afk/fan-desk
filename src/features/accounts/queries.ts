@@ -596,6 +596,10 @@ export const activityOf = (ownerId: number, limit: number) =>
     [ownerId, limit],
   );
 
+/** The "chat went to a person" events of one account since a time, newest first (the detail reads "<fan>: <reason>"). */
+export const escalationEvents = (ownerId: number, accountId: string, since: number, limit: number) =>
+  db.all<{ detail: string; created_at: number }>("SELECT detail, created_at FROM team_activity WHERE owner_id = ? AND account_id = ? AND action = 'fan.escalated' AND created_at > ? ORDER BY created_at DESC LIMIT ?", [ownerId, accountId, since, limit]);
+
 /** Replies each member sent (approved_by on a sent outbox row) in the last 7 and 30 days, and how many chats are assigned to them. */
 export async function performanceOf(ownerId: number, now: number): Promise<Map<number, { sent7: number; sent30: number; assigned: number }>> {
   const day = 24 * 60 * 60 * 1000;

@@ -9,7 +9,7 @@ import { checkVeniceKey, veniceClient, type VeniceClient } from "../../lib/integ
 import { VENICE_MODELS } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
 import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget } from "./types.ts";
-import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, performanceOf, userLabel, membersOf, type Account } from "./queries.ts";
+import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account } from "./queries.ts";
 import { defaultSettings } from "./schema.ts";
 
 /** Events we ask OFMAPI to deliver. The inbox feature knows how to handle each of them. */
@@ -602,6 +602,20 @@ export async function nudge(actorId: number, a: { accountId: string; fanId: stri
 export async function handOffChat(actorId: number, chatterId: number, a: { ownerId: number; accountId: string; fanId: string; summary: string }, now = Date.now()): Promise<number> {
   if (chatterId === actorId) return 0;
   return addWaitAlerts(a.ownerId, [chatterId], { accountId: a.accountId, fanId: a.fanId, since: now, level: LEVEL_HANDOFF, text: `${await userLabel(actorId)} gave you ${a.summary}`.slice(0, 600) });
+}
+
+/** Why Jazz (or a tip, or a big spender) sent chats to a person on this account in the last 30 days, the same reason counted together, most common first: what an Account Manager teaches Jazz next. */
+export async function escalationReasons(ownerId: number, accountId: string, now = Date.now()): Promise<{ reason: string; count: number; lastAt: number }[]> {
+  const byReason = new Map<string, { reason: string; count: number; lastAt: number }>();
+  for (const e of await escalationEvents(ownerId, accountId, now - 30 * 24 * 60 * 60 * 1000, 1000)) {
+    const cut = e.detail.indexOf(": ");
+    const reason = (cut < 0 ? e.detail : e.detail.slice(cut + 2)).replace(/\s+/g, " ").trim().replace(/\.$/, "");
+    const key = reason.toLowerCase().replace(/\s+/g, " ");
+    const seen = byReason.get(key);
+    if (seen) seen.count++;
+    else byReason.set(key, { reason, count: 1, lastAt: Number(e.created_at) });
+  }
+  return [...byReason.values()].sort((a, b) => b.count - a.count || b.lastAt - a.lastAt).slice(0, 8);
 }
 
 export async function noteForAccountManagers(userId: number, a: { ownerId: number; accountId: string; fanId: string; fanLabel: string; note: string }, now = Date.now()): Promise<number> {
