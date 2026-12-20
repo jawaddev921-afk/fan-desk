@@ -203,6 +203,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                   </div>
                 )}
               </span>
+              {canAssign && <button className={`icon-btn${selectMode ? " on" : ""}`} aria-label="Select chats" aria-pressed={selectMode} title="Select chats to give them to a chatter" onClick={() => { setSelectMode((v) => !v); setPicked(new Set()); setAssignSummary(null); }}><CheckIcon /></button>}
             </div>
             <div className="list-tabs" role="group" aria-label="Chats">
               <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
@@ -219,23 +220,11 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
           {account.note && <div className="note">{account.note}</div>}
           {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
-          {canAssign && fans && fans.length > 0 && (() => {
+          {canAssign && selectMode && fans && fans.length > 0 && (() => {
             const base = countRows ?? fans ?? [];
-            const unassigned = base.filter((f) => !f.assigned_user_id).length;
             const counts = assignees.map((a) => ({ ...a, count: base.filter((f) => f.assigned_user_id === a.id).length }));
             return (
             <div className="note bulk-assign-bar">
-              {!selectMode ? (
-                <>
-                  <button className="ghost" onClick={() => { setSelectMode(true); setPicked(new Set()); setAssignSummary(null); }}>Select chats</button>
-                  <span className="muted">Unassigned: {unassigned}</span>
-                  {counts.filter((c) => c.count > 0).slice(0, 4).map((c) => (
-                    <button key={c.id} type="button" className="ghost tm-count-pill" onClick={() => { setAssignedFilter("user"); setAssignedTo(String(c.id)); }}>
-                      {c.name}: {c.count}
-                    </button>
-                  ))}
-                </>
-              ) : (
                 <>
                   <span className="muted">{picked.size} selected</span>
                   {(() => { const a = (fans ?? []).filter((f) => picked.has(f.fan_id) && f.assigned_user_id != null).length; return a > 0 ? <span className="muted">{a} already assigned</span> : null; })()}
@@ -273,7 +262,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                   )}
                   <button className="ghost" onClick={() => { setSelectMode(false); setPicked(new Set()); }}>Cancel</button>
                 </>
-              )}
             </div>
             );
           })()}
