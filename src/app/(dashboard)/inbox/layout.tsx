@@ -16,6 +16,7 @@ import type { FanRow } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
+import { ImportStatus } from "./ImportStatus.tsx";
 import { InboxContext } from "./inbox-context.tsx";
 
 const TIERS = [["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]] as const;
@@ -214,19 +215,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
               {tiersOpen && TIERS.map(([value, label]) => <button key={value} className={`lpill${tier === value ? " on" : ""}`} aria-pressed={tier === value} onClick={() => setTier(tier === value ? "" : value)}>{label}</button>)}
             </div>
           </div>
-          {(account.sync.status === "running" || account.counts.read < account.counts.total) && (
-            <div className="note">Reading every chat from its first message in the background: {account.counts.read.toLocaleString()} of {account.counts.total.toLocaleString()} chats done. A long chat takes a few minutes; it starts again by itself until all are read.</div>
-          )}
-          {account.importGuard.pausedUntil && (
-            <div className="note warn">Import paused{account.importGuard.pausedUntil > Date.now() + 5 * 365 * 86_400_000 ? "" : ` until ${new Date(account.importGuard.pausedUntil).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`}: {account.importGuard.reason ?? "to keep the account safe"} <button className="ghost" disabled={busy} onClick={() => void call("POST", `/api/accounts/${enc(account.accountId)}/import`, { action: "resume" }).then(() => refreshMe())}>Resume now</button></div>
-          )}
-          {(account.sync.status === "running" || account.roster.status === "running") && !account.importGuard.pausedUntil && (
-            <div className="note">Importing slowly to keep the account safe: {account.importGuard.callsToday.toLocaleString()} of {account.importGuard.dailyCalls.toLocaleString()} calls used today. <button className="ghost" disabled={busy} onClick={() => void call("POST", `/api/accounts/${enc(account.accountId)}/import`, { action: "pause" }).then(() => refreshMe())}>Pause import</button></div>
-          )}
-          {account.roster.status === "running" && (
-            <div className="note">Reading all your fans in the background (also the ones who never wrote): {account.roster.count.toLocaleString()}{account.roster.total ? ` of ${account.roster.total.toLocaleString()}` : ""} so far. Fan Lists and Super Mass use them once they are read.</div>
-          )}
-          {account.sync.status === "failed" && <div className="note">The import stopped: {account.sync.error ?? "an error"}. <button className="ghost" disabled={busy} onClick={() => void sync()}>{busy ? "Syncing…" : "Sync again"}</button></div>}
+          <ImportStatus />
           {account.note && <div className="note">{account.note}</div>}
           {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
