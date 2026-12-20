@@ -20,7 +20,7 @@ test("a fan coming online gets a bump after the message delay, with {name} fille
   assert.ok(waitingJobs(sim, cfg()).some((j) => j.label.startsWith("Unsend")));
   // the same fan coming online again soon is not bumped again (messaged within 4 hours)
   const again = fire(sim, cfg(), { t: "online" });
-  assert.ok(again.entries.at(-1)!.text.includes("messaged within the last 4 hours"));
+  assert.ok(again.entries.at(-1)!.text.includes("messaged within the last 24 hours"));
 });
 
 test("bumps respect Bump fans off, the exclude rules and an unsend time", () => {
@@ -197,7 +197,7 @@ test("the same bump, product or flow message is never sent to a fan twice", () =
   const c = cfg({ bumps: [bump(1)], adv: cleanAdvanced({ timezone: "UTC", followUp: { on: false } }) });
   let sim = advance(fire(fan(), c, { t: "online" }), c, 2 * MIN).sim;
   assert.equal(texts(sim).length, 1);
-  sim = fire(advance(sim, c, 5 * 3_600_000).sim, c, { t: "online" }); // well past the "don't bump recently" window
+  sim = fire(advance(sim, c, 25 * 3_600_000).sim, c, { t: "online" }); // well past the "don't bump recently" window
   assert.ok(sim.entries.at(-1)!.text.includes("already sent"));
   assert.equal(texts(advance(sim, c, 5 * MIN).sim).length, 1);
 });
@@ -462,7 +462,7 @@ test("a script product that was already offered to this fan is swapped for one h
   const c = cfg({ bumps: [], products: [prod(1, "One", 1), prod(2, "Two", 2)], scripts: [script(50, { startsOn: "online", steps: ["offer"], stepOptions: [{ productId: 1 }] }), script(51, { startsOn: "like", steps: ["offer again"], stepOptions: [{ productId: 1 }] })] });
   let sim = advance(fire(fan(), c, { t: "online" }), c, MIN).sim;
   assert.equal(sim.entries.filter((e) => e.kind === "jazz").at(-1)!.note, "Offer: One");
-  sim = advance(sim, c, 5 * HOUR_MS).sim; // past the "do not bump a fan messaged recently" window
+  sim = advance(sim, c, 25 * HOUR_MS).sim; // past the "do not bump a fan messaged recently" window
   sim = advance(fire(sim, c, { t: "like" }), c, MIN).sim;
   assert.equal(sim.entries.filter((e) => e.kind === "jazz").at(-1)!.note, "Offer: Two");
 });

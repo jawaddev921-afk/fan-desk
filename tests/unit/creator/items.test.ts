@@ -136,7 +136,7 @@ test("recently sent PPVs: priced attachments sent from the account, the same mes
 test("Advanced Settings: any saved value becomes valid, ranges stay ordered and inside their limits", async () => {
   const { cleanAdvanced } = await import("../../../src/features/creator/schema.ts");
   const d = cleanAdvanced(null);
-  assert.deepEqual([d.delay.min, d.delay.max, d.followUp.min, d.followUp.max, d.noBumpHours, d.days.length, d.respondWhenBack], [20, 50, 3, 6, 4, 7, false]);
+  assert.deepEqual([d.delay.min, d.delay.max, d.followUp.min, d.followUp.max, d.noBumpHours, d.days.length, d.respondWhenBack], [20, 50, 3, 6, 24, 7, false]);
   const w = cleanAdvanced({ delay: { on: true, min: 900, max: 5 }, followUp: { min: 1, max: 99 }, days: [{ mode: "custom", from: "25:00", to: "18:30" }, { mode: "bogus" }], silentPpv: { exclusivity: 9 } });
   assert.deepEqual([w.delay.min, w.delay.max, w.followUp.min, w.followUp.max, w.silentPpv.exclusivity], [20, 180, 2, 30, 5]);
   assert.deepEqual(w.days[0], { mode: "custom", from: "09:00", to: "18:30" }); // a bad time takes the default

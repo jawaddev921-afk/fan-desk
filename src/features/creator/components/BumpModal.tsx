@@ -30,7 +30,7 @@ export function BumpModal({ accountId, initial, changed, onSave, onClose }: { ac
   };
   return (
     <Modal size="lg" title={initial.id === null ? "Add new message" : "Edit message"} onClose={onClose} extra={<button type="button" className="primary" onClick={() => setImporting(true)}>Import PPVs</button>} footer={<><button type="button" onClick={onClose}>Cancel</button><button type="button" className="primary" onClick={() => void create()}>{initial.id === null ? "Create" : "Save"}</button></>}>
-      <Row title="Trigger event" help="Sent when a fan comes online, tips, comments on your post, or likes your post."><Select ariaLabel="Trigger event" value={d.trigger} onChange={(trigger) => set({ trigger })} options={BUMP_TRIGGERS.map((t) => ({ value: t, label: t }))} /></Row>
+      <Row title="Trigger event" help="Sent when a fan comes online, tips, likes your post, or when his chat has gone quiet for the time set in Advanced Settings. Gone quiet bumps are written as drafts for a person to approve."><Select ariaLabel="Trigger event" value={d.trigger} onChange={(trigger) => set({ trigger })} options={BUMP_TRIGGERS.map((t) => ({ value: t, label: t }))} /></Row>
       <Row title="Audience" help="Limit who this bump message can reach. Leave both empty to send it to everyone who passes the trigger event. If a fan is on both an include and an exclude list, the exclude list wins.">
         <div className="fan-targets">
           <div><b>Send only to</b><p className="muted">Only fans on these lists get this message. Empty means everyone.</p><FanLists accountId={accountId} value={d.onlyLists} onChange={(onlyLists) => set({ onlyLists })} changed={changed} /></div>

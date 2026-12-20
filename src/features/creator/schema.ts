@@ -253,7 +253,7 @@ export function cleanBio(values: BioValues): BioValues {
 export const bioPercent = (values: BioValues) => Math.round((100 * REQUIRED.filter((x) => filled(values[x.key])).length) / REQUIRED.length);
 
 // ---- items (products, bump messages, scripts, live updates)
-export const BUMP_TRIGGERS = ["Online", "Tipped", "Engaged with a post"] as const;
+export const BUMP_TRIGGERS = ["Online", "Tipped", "Engaged with a post", "Gone quiet"] as const;
 const SCRIPT_TRIGGERS = ["New subscriber", "First message from a fan", "Fan tips", "Fan buys", "Keyword in a message"] as const;
 export const MAX_LIVE_UPDATES = 7;
 // Ready-made bump messages to start from (written for this app; edit them to sound like the creator).
@@ -399,6 +399,8 @@ export type Advanced = {
   silentPpv: Range & { limitOn: boolean; exclusivity: number };
   unsend: { on: boolean; hours: number; minutes: number };
   noBumpHours: number;
+  /** Days to wait before another bump goes to the same fan. */
+  bumpCooldownDays: number;
   triggers: { online: boolean; purchase: boolean; engage: boolean };
   timezone: string;
   days: { mode: DayMode; from: string; to: string }[]; // Monday first
@@ -411,7 +413,8 @@ const DEFAULT_ADVANCED: Advanced = {
   followUp: { on: true, min: 3, max: 6 },
   silentPpv: { on: false, min: 5, max: 10, limitOn: true, exclusivity: 3 },
   unsend: { on: true, hours: 0, minutes: 30 },
-  noBumpHours: 4,
+  noBumpHours: 24,
+  bumpCooldownDays: 3,
   triggers: { online: true, purchase: true, engage: true },
   timezone: "",
   days: DAYS.map(() => ({ mode: "on" as DayMode, from: "09:00", to: "17:00" })),
@@ -435,6 +438,7 @@ export function cleanAdvanced(raw: unknown): Advanced {
     silentPpv: { ...range(r.silentPpv, D.silentPpv, 2, 30), limitOn: on(r.silentPpv?.limitOn, true), exclusivity: Math.min(5, Math.max(1, Math.round(num(r.silentPpv?.exclusivity, 3, 5)))) },
     unsend: { on: on(r.unsend?.on, true), hours: Math.round(num(r.unsend?.hours, 0, 168)), minutes: Math.round(num(r.unsend?.minutes, 30, 59)) },
     noBumpHours: Math.round(num(r.noBumpHours, D.noBumpHours, 720)),
+    bumpCooldownDays: Math.max(1, Math.round(num(r.bumpCooldownDays, D.bumpCooldownDays, 60))),
     triggers: { online: on(r.triggers?.online, true), purchase: on(r.triggers?.purchase, true), engage: on(r.triggers?.engage, true) },
     timezone: typeof r.timezone === "string" ? r.timezone.slice(0, 60) : "",
     days: D.days.map((d, i) => { const x = Array.isArray(r.days) ? (r.days[i] ?? {}) : {}; return { mode: (["off", "on", "custom"].includes(x.mode) ? x.mode : "on") as DayMode, from: hhmm(x.from, d.from), to: hhmm(x.to, d.to) }; }),

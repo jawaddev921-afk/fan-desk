@@ -30,14 +30,14 @@ export async function createOutboxItem(
   status: "draft" | "queued",
   error: string | null = null,
   approvedBy: number | null = null,
-  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft" } = {},
+  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft"; campaign?: "bump" } = {},
 ): Promise<string> {
   const id = crypto.randomUUID(); // also the provider's Idempotency-Key
   const now = Date.now();
   await db.run(
-    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, approved_by, created_at, updated_at, media, price, next_attempt_at, decision)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
-    [id, accountId, fanId, text, source, status, error, approvedBy, now, now, extra.media?.length ? JSON.stringify(extra.media) : null, extra.price && extra.price > 0 ? extra.price : null, now + (extra.delayMs ?? 0), extra.decision ?? null],
+    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, approved_by, created_at, updated_at, media, price, next_attempt_at, decision, campaign)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)`,
+    [id, accountId, fanId, text, source, status, error, approvedBy, now, now, extra.media?.length ? JSON.stringify(extra.media) : null, extra.price && extra.price > 0 ? extra.price : null, now + (extra.delayMs ?? 0), extra.decision ?? null, extra.campaign ?? null],
   );
   return id;
 }
@@ -210,3 +210,27 @@ export const waitingChats = (now: number, minWaitMs: number, maxAgeMs: number) =
      ORDER BY f.last_message_at LIMIT 500`,
     [now - minWaitMs, now - maxAgeMs],
   );
+
+// ---- the "Gone quiet" bump
+/** Accounts where Jazz is on: the bump runner looks at these. */
+export const aiAccountIds = () => db.all<{ account_id: string }>("SELECT account_id FROM accounts WHERE ai_enabled = 1").then((r) => r.map((x) => x.account_id));
+
+/** Bump drafts nobody has dealt with yet: the runner stops adding when too many wait. */
+export async function pendingBumpDrafts(accountId: string): Promise<number> {
+  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND campaign = 'bump' AND status = 'draft'", [accountId]);
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * Fans whose chat has been still for at least `quietMs` (but not for `maxQuietMs`), who are with Jazz, have no draft waiting, and got no bump within `cooldownMs`.
+ * The most recently active first: they are the likeliest to answer.
+ */
+export const quietFanIds = (accountId: string, now: number, quietMs: number, maxQuietMs: number, cooldownMs: number, limit: number) =>
+  db.all<{ fan_id: string }>(
+    `SELECT f.fan_id FROM fans f
+     WHERE f.account_id = ? AND f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ? AND f.mode = 'assistant'
+       AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'out' -- the fan is not waiting for an answer
+       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND (o.status = 'draft' OR (o.campaign = 'bump' AND o.created_at > ?)))
+     ORDER BY f.last_message_at DESC LIMIT ?`,
+    [accountId, now - quietMs, now - maxQuietMs, now - cooldownMs, limit],
+  ).then((r) => r.map((x) => x.fan_id));

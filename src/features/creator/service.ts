@@ -10,7 +10,7 @@ import { getAccount } from "../accounts/queries.ts";
 import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
-import { asksForStory, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type BioValues } from "./schema.ts";
+import { asksForStory, BUMP_TRIGGERS, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type BioValues } from "./schema.ts";
 import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
 
 // ---- bio, train and flags
@@ -375,15 +375,37 @@ export async function previewFans(accountId: string, rules: unknown, search: str
  * The bump message to draft for a fan who just liked a post, or null (switched off, a person has the chat, messaged recently, no live bump fits, all already sent).
  * shortcut: the "Exclude fans from Bump" new/old-fan rules are not applied here, only the fan lists; it is only ever a draft a person approves.
  */
+/** The live bump of this trigger that fits the fan (lists, not sent to him before), with his name filled in. */
+async function bumpFor(accountId: string, c: Awaited<ReturnType<typeof creatorOf>>, fan: Fan, trigger: (typeof BUMP_TRIGGERS)[number], sentTexts: string[]) {
+  const lists = await q.listIdsOf(accountId, fan.fan_id);
+  if (c.targeting.bump.excludeLists.some((id) => lists.includes(id))) return null;
+  const name = fan.name?.trim() || "babe";
+  const fits = (await itemsOf(accountId, "bump")).filter((b) => b.live && b.data.trigger === trigger && !b.data.neverLists.some((id) => lists.includes(id)) && (!b.data.onlyLists.length || b.data.onlyLists.some((id) => lists.includes(id))));
+  const pick = fits.map((b) => ({ text: b.data.message.replace(/\{name\}/g, name), price: b.data.price, media: b.data.media.map((m) => m.id) })).find((b) => !sentTexts.includes(b.text));
+  return pick ?? null;
+}
+
+/** A fan liked a post: the "Engaged with a post" bump, unless he was messaged lately. */
 export async function engageBump(accountId: string, fan: Fan, lastOutAt: number, sentTexts: string[], now = Date.now()): Promise<{ text: string; price: number; media: string[] } | null> {
   const c = await creatorOf(accountId);
   if (!c.flags.enabled || !c.flags.bump || !c.advanced.triggers.engage) return null;
   const recent = Math.max(fan.last_message_at ?? 0, lastOutAt);
   if (recent && now - recent < c.advanced.noBumpHours * 3_600_000) return null;
-  const lists = await q.listIdsOf(accountId, fan.fan_id);
-  if (c.targeting.bump.excludeLists.some((id) => lists.includes(id))) return null;
-  const name = fan.name?.trim() || "babe";
-  const fits = (await itemsOf(accountId, "bump")).filter((b) => b.live && b.data.trigger === "Engaged with a post" && !b.data.neverLists.some((id) => lists.includes(id)) && (!b.data.onlyLists.length || b.data.onlyLists.some((id) => lists.includes(id))));
-  const pick = fits.map((b) => ({ text: b.data.message.replace(/\{name\}/g, name), price: b.data.price, media: b.data.media.map((m) => m.id) })).find((b) => !sentTexts.includes(b.text));
-  return pick ?? null;
+  return bumpFor(accountId, c, fan, "Engaged with a post", sentTexts);
+}
+
+/** What the "Gone quiet" bump needs to know about an account: null when it is off or the account has no such bump, else how long a fan stays quiet and how long to wait between two bumps. */
+export async function quietBumpRules(accountId: string): Promise<{ gapMs: number; cooldownMs: number } | null> {
+  const c = await creatorOf(accountId);
+  if (!c.flags.enabled || !c.flags.bump) return null;
+  if (!(await itemsOf(accountId, "bump")).some((b) => b.live && b.data.trigger === "Gone quiet")) return null;
+  return { gapMs: c.advanced.noBumpHours * 3_600_000, cooldownMs: c.advanced.bumpCooldownDays * 24 * 3_600_000 };
+}
+
+/** The "Gone quiet" bump for a fan whose chat has been still for the account's gap (the caller picks the fans and keeps the cooldown). */
+export async function quietBump(accountId: string, fan: Fan, sentTexts: string[], now = Date.now()): Promise<{ text: string; price: number; media: string[] } | null> {
+  const c = await creatorOf(accountId);
+  if (!c.flags.enabled || !c.flags.bump) return null;
+  if (!fan.last_message_at || now - fan.last_message_at < c.advanced.noBumpHours * 3_600_000) return null;
+  return bumpFor(accountId, c, fan, "Gone quiet", sentTexts);
 }
