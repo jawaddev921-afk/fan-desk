@@ -9,16 +9,18 @@ export function ShadowCard() {
   const { account, call } = useSession();
   const accountId = account?.accountId;
   const [s, setS] = useState<ShadowView | null>(null);
+  const [denied, setDenied] = useState(false); // a role without the monitoring or settings permission gets a 404: show nothing
 
   useEffect(() => {
     if (!accountId) return;
     let live = true;
-    call<ShadowView>("GET", `/api/accounts/${enc(accountId)}/shadow`).then((v) => live && setS(v)).catch(() => {});
+    call<ShadowView>("GET", `/api/accounts/${enc(accountId)}/shadow`).then((v) => live && setS(v)).catch(() => live && setDenied(true));
     return () => {
       live = false;
     };
   }, [accountId, call]);
 
+  if (denied) return null;
   const done = s ? s.same + s.edited + s.rejected : 0;
   return (
     <div className="card">
