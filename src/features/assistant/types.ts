@@ -13,3 +13,6 @@ export type UsageView = {
   byModel: { model: string; calls: number; input: number; output: number }[];
   estimatedCostUsd: number;
 };
+
+/** Shadow mode: Jazz's drafts of the last `days` days and what auto-send would have done with them. */
+export type ShadowView = { days: number; drafts: number; would: number; same: number; edited: number; rejected: number; open: number };

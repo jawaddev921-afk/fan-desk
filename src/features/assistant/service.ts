@@ -368,7 +368,14 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   const pausedWhy = account.send_mode === "auto" && account.auto_paused_at ? `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}` : null;
   const auto = account.send_mode === "auto" && !hold && !pausedWhy;
   const delayMs = auto ? randomWaitMs(settings.autoLimits) : 0; // never an instant reply: a random wait inside the account's limits
-  await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft" });
+  // Shadow mode: a draft in a draft-mode account remembers whether auto-send would have let it go, so the team can see how far Jazz can be trusted before anyone switches auto on.
+  const wouldAuto = auto || account.send_mode === "auto" ? undefined : !hold && !(await guardText({ account_id: accountId, fan_id: fanId, text }, account));
+  await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto });
+}
+
+/** Shadow mode numbers for the last 30 days. */
+export async function shadowReport(accountId: string) {
+  return store.shadowCounts(accountId, Date.now() - 30 * DAY_MS);
 }
 
 // ---- send guard: the last check before Jazz sends something nobody approved, and the circuit breaker
@@ -393,6 +400,11 @@ export function hitsAvoidWord(text: string, words: string[]): string | null {
 export async function guardAuto(item: OutboxItem, account: Account): Promise<string | null> {
   if (account.send_mode !== "auto") return "Auto-send was switched off while this waited.";
   if (account.auto_paused_at) return `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}`;
+  return guardText(item, account);
+}
+
+/** The content checks alone (also what shadow mode asks of a draft: would auto-send have let it go?). */
+async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text">, account: Account): Promise<string | null> {
   const settings = parseSettings(account.settings);
   if ((await store.autoSentSince(item.account_id, Date.now() - DAY_MS)) >= settings.autoLimits.perDay) return `Daily auto-send limit reached (${settings.autoLimits.perDay}).`;
   const word = hitsAvoidWord(item.text, await avoidWordsOf(item.account_id));

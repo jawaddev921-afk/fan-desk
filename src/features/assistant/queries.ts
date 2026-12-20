@@ -30,14 +30,14 @@ export async function createOutboxItem(
   status: "draft" | "queued",
   error: string | null = null,
   approvedBy: number | null = null,
-  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft"; campaign?: "bump" } = {},
+  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft"; campaign?: "bump"; wouldAuto?: boolean } = {},
 ): Promise<string> {
   const id = crypto.randomUUID(); // also the provider's Idempotency-Key
   const now = Date.now();
   await db.run(
-    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, approved_by, created_at, updated_at, media, price, next_attempt_at, decision, campaign)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)`,
-    [id, accountId, fanId, text, source, status, error, approvedBy, now, now, extra.media?.length ? JSON.stringify(extra.media) : null, extra.price && extra.price > 0 ? extra.price : null, now + (extra.delayMs ?? 0), extra.decision ?? null, extra.campaign ?? null],
+    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, approved_by, created_at, updated_at, media, price, next_attempt_at, decision, campaign, would_auto)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+    [id, accountId, fanId, text, source, status, error, approvedBy, now, now, extra.media?.length ? JSON.stringify(extra.media) : null, extra.price && extra.price > 0 ? extra.price : null, now + (extra.delayMs ?? 0), extra.decision ?? null, extra.campaign ?? null, extra.wouldAuto == null ? null : extra.wouldAuto ? 1 : 0],
   );
   return id;
 }
@@ -96,7 +96,7 @@ export async function deleteAccountAssistantData(accountId: string): Promise<voi
 }
 
 export async function approveDraft(id: string, editedText: string | null, approvedBy: number): Promise<void> {
-  await db.run("UPDATE outbox SET status = 'queued', text = COALESCE(?, text), error = NULL, approved_by = ?, updated_at = ? WHERE id = ?", [editedText, approvedBy, Date.now(), id]);
+  await db.run("UPDATE outbox SET status = 'queued', draft_text = text, text = COALESCE(?, text), error = NULL, approved_by = ?, updated_at = ? WHERE id = ?", [editedText, approvedBy, Date.now(), id]);
 }
 
 export async function rejectItem(id: string): Promise<void> {
@@ -234,3 +234,18 @@ export const quietFanIds = (accountId: string, now: number, quietMs: number, max
      ORDER BY f.last_message_at DESC LIMIT ?`,
     [accountId, now - quietMs, now - maxQuietMs, now - cooldownMs, limit],
   ).then((r) => r.map((x) => x.fan_id));
+
+/** Shadow mode: how Jazz's drafts fared. Of the drafts written since `since` (account in draft mode), how many the auto-send checks would have let go, and what the team did with those. */
+export async function shadowCounts(accountId: string, since: number) {
+  const r = await db.one<{ drafts: number; would: number; same: number; edited: number; rejected: number; open: number }>(
+    `SELECT COUNT(*) AS drafts,
+       COUNT(*) FILTER (WHERE would_auto = 1) AS would,
+       COUNT(*) FILTER (WHERE would_auto = 1 AND approved_by IS NOT NULL AND draft_text = text) AS same,
+       COUNT(*) FILTER (WHERE would_auto = 1 AND approved_by IS NOT NULL AND draft_text <> text) AS edited,
+       COUNT(*) FILTER (WHERE would_auto = 1 AND status = 'rejected') AS rejected,
+       COUNT(*) FILTER (WHERE would_auto = 1 AND status = 'draft') AS open
+     FROM outbox WHERE account_id = ? AND source = 'assistant' AND would_auto IS NOT NULL AND created_at > ?`,
+    [accountId, since],
+  );
+  return { drafts: Number(r?.drafts ?? 0), would: Number(r?.would ?? 0), same: Number(r?.same ?? 0), edited: Number(r?.edited ?? 0), rejected: Number(r?.rejected ?? 0), open: Number(r?.open ?? 0) };
+}

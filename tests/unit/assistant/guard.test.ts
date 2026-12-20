@@ -124,3 +124,17 @@ test("a draft the guard stopped keeps its reason and is no longer queued", async
   const after = (await store.getOutboxItem(it.id))!;
   assert.deepEqual([after.status, after.error], ["draft", "Mentions a price that is not on the menu."]);
 });
+
+test("shadow mode counts drafts the checks would have let go, and what the team did with them", async () => {
+  const draft = (text: string, wouldAuto: boolean | undefined) => store.createOutboxItem(A, "1", text, "assistant", "draft", null, null, { decision: "draft", wouldAuto });
+  const same = await draft("shadow one", true);
+  const edited = await draft("shadow two", true);
+  const rejected = await draft("shadow three", true);
+  await draft("shadow four", true); // still waiting
+  await draft("shadow five", false); // the checks would have stopped it: not counted as one Jazz could send alone
+  await draft("not a shadow draft", undefined);
+  await store.approveDraft(same, null, user.id);
+  await store.approveDraft(edited, "shadow two, my words", user.id);
+  await store.rejectItem(rejected);
+  assert.deepEqual(await store.shadowCounts(A, 0), { drafts: 5, would: 4, same: 1, edited: 1, rejected: 1, open: 1 });
+});

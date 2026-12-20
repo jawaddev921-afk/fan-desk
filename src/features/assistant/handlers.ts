@@ -13,7 +13,7 @@ import { runListSyncs, runSpendFill } from "../creator/service.ts";
 import { purgeOldData, requireFanId, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import { ApproveBody, ReplyBody } from "./schema.ts";
-import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runWorkerTick, writeForFan, WRITE_TONES } from "./service.ts";
+import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
 
 /** The outbox item named in the URL, only if its account belongs to the logged-in user or is assigned to them as a chatter. */
 async function ownedItem(ctx: Ctx) {
@@ -57,6 +57,11 @@ export const usageHandler: Handler = async (ctx) => {
   const rows = await store.usageByModel(account.account_id, Date.now() - 30 * 24 * 60 * 60 * 1000);
   const total = rows.reduce((s, r) => s + estimateCostUsd(r.model, r.input, r.output), 0);
   return { days: 30, byModel: rows, estimatedCostUsd: Math.round(total * 10000) / 10000 };
+};
+
+export const shadowHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["izzy.chat_monitoring", "izzy.setup_settings"]);
+  return { days: 30, ...(await shadowReport(account.account_id)) };
 };
 
 export const regenerateHandler: Handler = async (ctx) => {
