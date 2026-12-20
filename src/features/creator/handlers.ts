@@ -3,12 +3,13 @@ import "server-only";
 import { z } from "zod";
 import { config } from "../../lib/config.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
-import { ownedAccount } from "../accounts/queries.ts";
-import { requireAccount } from "../accounts/service.ts";
+import { requireAccountAccess, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl } from "../inbox/schema.ts";
-import { BUMP_TRIGGERS, SCRIPT_TRIGGERS } from "./schema.ts";
-import { previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
+import { BUMP_TRIGGERS, cleanAdvanced, cleanTargeting } from "./schema.ts";
+import { changeListMembers, followingsOf, previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
+import { bioRowOf, itemKindOf } from "./queries.ts";
 import type { ItemKind } from "./types.ts";
+import type { TeamPermission } from "../accounts/types.ts";
 
 const BioBody = z.object({ values: z.record(z.string().max(40), z.union([z.string().max(2000), z.array(z.string().max(80)).max(40)])) });
 const text = (max: number) => z.string().trim().max(max);
@@ -16,8 +17,8 @@ const ITEM_DATA = {
   product: z.object({ name: text(80).min(1, "Give the product a name"), price: z.number().min(0).max(10000), description: text(1000), tags: z.array(text(40)).max(20), progression: z.number().int().min(1).max(4), bundle: z.boolean(), media: z.array(z.object({ id: text(80), type: text(20), free: z.boolean().optional() })).max(200) }),
   bump: z.object({ message: text(1000).min(1, "Write the message"), price: z.number().min(0).max(500), trigger: z.enum(BUMP_TRIGGERS), media: z.array(z.object({ id: text(80), type: text(20), free: z.boolean().optional() })).max(200).default([]), onlyLists: z.array(z.number().int()).max(200).default([]), neverLists: z.array(z.number().int()).max(200).default([]) }),
   script: z.object({ name: text(80).min(1, "Give the script a name"), trigger: text(300).min(1, "Describe when the script starts"), steps: z.array(text(1000).min(1)).min(1, "Add at least one message").max(20), expiresHours: z.number().min(0).max(720).optional(), exitOn: z.boolean().optional(), startsOn: z.enum(["jazz", "keywords", "content", "subscribe", "resubscribe", "online", "like", "tip", "buy", "expire"]).optional(), keywords: z.array(text(40).min(1)).max(20).optional(), stepOptions: z.array(z.object({ mode: z.enum(["exact", "rewrite"]).optional(), afterReply: z.boolean().optional(), waitMinutes: z.number().min(0).max(10080).optional(), productId: z.number().int().min(0).nullable().optional() })).max(20).optional(), exitLimit: z.number().int().min(1).max(50).optional() }).refine((x) => x.startsOn !== "keywords" || (x.keywords ?? []).some((k) => k.trim()), { message: "Add at least one keyword", path: ["keywords"] }),
-  update: z.object({ content: text(500).min(1, "Write the update"), endsAt: z.number(), startsAt: z.number().optional() }),
-  fanlist: z.object({ name: text(60).min(1, "Give the list a name"), ofId: z.string().max(40).nullable(), count: z.number().int().min(0).nullable(), rules: z.unknown().optional(), updatedAt: z.number().optional() }),
+  update: z.object({ content: text(500).min(1, "Write the update"), endsAt: z.number(), startsAt: z.number().optional(), auto: z.boolean().optional() }),
+  fanlist: z.object({ name: text(60).min(1, "Give the list a name"), description: text(500).optional(), ofId: z.string().max(40).nullable(), count: z.number().int().min(0).nullable(), rules: z.unknown().optional(), updatedAt: z.number().optional() }),
   flow: z.object({
     title: text(80).min(1, "Give the flow a title"),
     nodes: z.array(z.object({ id: text(40).min(1), kind: z.enum(["start", "delay", "condition", "message", "tag", "merge"]), parent: text(40).nullable(), branch: z.enum(["true", "false"]).nullable(), config: z.record(z.string().max(40), z.union([z.string().max(2000), z.number(), z.boolean(), z.array(z.object({ id: text(80), type: text(20), free: z.boolean().optional() })).max(100)])) })).min(1).max(80),
@@ -32,63 +33,98 @@ const Kind = z.enum(["update", "product", "bump", "script", "sample", "fanlist",
 const ItemBody = z.object({ kind: Kind, live: z.boolean(), data: z.unknown() });
 
 const idOf = (ctx: Ctx, key: string) => must(/^\d{1,9}$/.test(ctx.params[key] ?? "") ? Number(ctx.params[key]) : null);
-const accountId = async (ctx: Ctx) => (await requireAccount(ctx)).account_id;
+const permForKind = (kind: ItemKind): TeamPermission =>
+  kind === "fanlist" ? "workspace.fan_lists" : kind === "flow" ? "workspace.automations" : "izzy.setup_content";
+
+const CREATOR_READ = ["izzy.setup_settings", "izzy.setup_content", "izzy.turn_off", "izzy.turn_on_time_wasters", "izzy.chat_monitoring"] as const;
+const VAULT_READ = ["izzy.setup_content", "inbox.reply", "jazz.use", "library.use", "outbox.approve"] as const;
+const SHARED_READ = ["izzy.setup_content", "izzy.setup_settings", "workspace.fan_lists", "inbox.reply", "jazz.use", "library.use", "outbox.approve", "inbox.view"] as const;
+
 const itemBody = async (ctx: Ctx) => {
   const b = parseBody(ItemBody, await ctx.json());
   return { kind: b.kind as ItemKind, live: b.live, data: parseBody(ITEM_DATA[b.kind] as z.ZodType<unknown>, b.data, b.kind) };
 };
 
-export const creatorHandler: Handler = async (ctx) => creatorOf(await accountId(ctx));
+export const creatorHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, CREATOR_READ);
+  return creatorOf(account.account_id);
+};
 export const saveBioHandler: Handler = async (ctx) => {
-  const id = await accountId(ctx);
-  await updateBio(id, parseBody(BioBody, await ctx.json()).values);
+  const account = await requireAccountAccess(ctx, "izzy.setup_content");
+  await updateBio(account.account_id, parseBody(BioBody, await ctx.json()).values);
   return { ok: true };
 };
 export const trainHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "izzy.setup_content");
   const b = parseBody(z.object({ key: z.string().max(60), response: z.string().max(2000) }), await ctx.json());
-  await updateTrain(await accountId(ctx), b.key, b.response);
+  await updateTrain(account.account_id, b.key, b.response);
   return { ok: true };
 };
 export const copyBioHandler: Handler = async (ctx) => {
-  const to = await accountId(ctx);
+  const to = await requireAccountAccess(ctx, "izzy.setup_content");
   const b = parseBody(z.object({ fromAccountId: z.string().max(80), what: z.enum(["bio", "train"]).default("bio") }), await ctx.json());
-  must(await ownedAccount(ctx.user.id, b.fromAccountId)); // only the user's own accounts
-  await copyFrom(b.what, to, b.fromAccountId);
+  await requireAccountAccess({ ...ctx, params: { ...ctx.params, accountId: b.fromAccountId } }, "izzy.setup_content");
+  await copyFrom(b.what, to.account_id, b.fromAccountId);
   return { ok: true };
 };
 export const flagsHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["izzy.setup_settings", "izzy.turn_off"]);
   const patch = parseBody(z.object({ enabled: z.boolean().optional(), bump: z.boolean().optional(), handleChats: z.boolean().optional() }), await ctx.json());
-  await updateFlags(ctx.user.id, await accountId(ctx), patch);
+  const current = (await bioRowOf(account.account_id)).flags;
+  const nextEnabled = patch.enabled ?? current.enabled;
+  const nextHandle = patch.handleChats ?? (account.ai_enabled === 1);
+  const nextBump = patch.bump ?? current.bump;
+  const turningOff = (patch.enabled === false) || (patch.handleChats === false);
+  const settingsChange = (patch.enabled === true && !current.enabled) || (patch.handleChats === true && account.ai_enabled !== 1) || (patch.bump !== undefined && nextBump !== current.bump);
+  if (turningOff) await requirePermission(ctx.user.id, "izzy.turn_off");
+  if (settingsChange) await requirePermission(ctx.user.id, "izzy.setup_settings");
+  if (!turningOff && !settingsChange) await requirePermission(ctx.user.id, ["izzy.setup_settings", "izzy.turn_off"]);
+  // preserve no-op shape
+  await updateFlags(account.user_id, account.account_id, { enabled: nextEnabled !== current.enabled ? nextEnabled : undefined, bump: patch.bump, handleChats: patch.handleChats });
   return { ok: true };
 };
-export const listItemsHandler: Handler = async (ctx) => ({ items: await itemsOf(await accountId(ctx), parseBody(Kind, ctx.url.searchParams.get("kind"), "kind")) });
+export const listItemsHandler: Handler = async (ctx) => {
+  const kind = parseBody(Kind, ctx.url.searchParams.get("kind"), "kind") as ItemKind;
+  const perm = kind === "fanlist" ? (["workspace.fan_lists", "team.assign_creators"] as const) : permForKind(kind);
+  const account = await requireAccountAccess(ctx, perm);
+  return { items: await itemsOf(account.account_id, kind) };
+};
 export const addItemHandler: Handler = async (ctx) => {
-  const id = await accountId(ctx);
   const b = await itemBody(ctx);
-  await createItem(id, b.kind, b.live, b.data);
+  const account = await requireAccountAccess(ctx, permForKind(b.kind));
+  await createItem(account.account_id, b.kind, b.live, b.data);
   return { ok: true };
 };
 export const updateItemHandler: Handler = async (ctx) => {
-  const id = await accountId(ctx);
   const b = await itemBody(ctx);
-  await saveItem(id, idOf(ctx, "itemId"), b.kind, b.live, b.data);
+  const account = await requireAccountAccess(ctx, [permForKind(b.kind), "izzy.setup_content", "workspace.fan_lists", "workspace.automations"]);
+  const id = idOf(ctx, "itemId");
+  const storedKind = await itemKindOf(account.account_id, id);
+  if (!storedKind) throw new HttpError(404, "Not found");
+  if (storedKind !== b.kind) throw new HttpError(400, "Item kind does not match.");
+  await requirePermission(ctx.user.id, permForKind(storedKind));
+  await saveItem(account.account_id, id, storedKind, b.live, b.data);
   return { ok: true };
 };
 export const deleteItemHandler: Handler = async (ctx) => {
-  const id = await accountId(ctx);
-  await removeItem(id, idOf(ctx, "itemId"));
+  const id = idOf(ctx, "itemId");
+  const account = await requireAccountAccess(ctx, ["izzy.setup_content", "workspace.fan_lists", "workspace.automations"]);
+  const storedKind = await itemKindOf(account.account_id, id);
+  if (!storedKind) throw new HttpError(404, "Not found");
+  await requirePermission(ctx.user.id, permForKind(storedKind));
+  await removeItem(account.account_id, id);
   return { ok: true };
 };
 
 /** The creator's own profile photo, fetched from the stored provider address and served from our origin (CSP keeps `img-src 'self'`). */
 export const photoHandler: Handler = async (ctx) => {
-  const account = await requireAccount(ctx);
+  const account = await requireAccountAccess(ctx, SHARED_READ);
   if (!isAvatarUrl(account.avatar_url)) throw new HttpError(404, "Not found");
   let res: Response;
   try {
     res = await fetch(account.avatar_url, { signal: AbortSignal.timeout(8_000) });
   } catch {
-    throw new HttpError(404, "Photo not available"); // the page falls back to initials
+    throw new HttpError(404, "Photo not available");
   }
   if (!res.ok || !res.body || !(res.headers.get("content-type") ?? "").startsWith("image/")) throw new HttpError(404, "Photo not available");
   return new Response(res.body, { headers: { "Content-Type": res.headers.get("content-type")!, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" } });
@@ -96,7 +132,8 @@ export const photoHandler: Handler = async (ctx) => {
 
 /** Makes a link the creator can open to fill in her own bio (valid 7 days). */
 export const requestLinkHandler: Handler = async (ctx) => {
-  const token = await createBioRequest(await accountId(ctx));
+  const account = await requireAccountAccess(ctx, "izzy.setup_content");
+  const token = await createBioRequest(account.account_id);
   return { url: `${config.publicUrl ?? ctx.url.origin}/request/${token}` };
 };
 // The two handlers below are public: the link itself is the secret (43 random characters, only its hash is stored, 7 days, rate limited).
@@ -107,43 +144,74 @@ export const requestSaveHandler: PublicHandler = async (ctx) => {
 };
 
 export const vaultHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, VAULT_READ);
   const p = ctx.url.searchParams;
   const type = p.get("type") ?? "";
-  return vaultPage(ctx.user.id, await accountId(ctx), {
+  return vaultPage(account.user_id, account.account_id, {
     cursor: p.get("cursor") ?? undefined,
-    folder: p.get("folder")?.replace(/\D/g, "").slice(0, 20) || undefined, // folder ids are numbers
+    folder: p.get("folder")?.replace(/\D/g, "").slice(0, 20) || undefined,
     type: ["photo", "video", "audio", "gif"].includes(type) ? type : undefined,
     query: p.get("query")?.trim().slice(0, 80) || undefined,
   });
 };
-export const vaultFoldersHandler: Handler = async (ctx) => ({ folders: await vaultFolders(ctx.user.id, await accountId(ctx)) });
-export const ofListsHandler: Handler = async (ctx) => ({ lists: await ofLists(ctx.user.id, await accountId(ctx)) });
+export const vaultFoldersHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, VAULT_READ);
+  return { folders: await vaultFolders(account.user_id, account.account_id) };
+};
+export const followingsHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["izzy.setup_content", "izzy.setup_settings"]);
+  return { followings: await followingsOf(account.user_id, account.account_id) };
+};
+export const ofListsHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["workspace.fan_lists", "izzy.setup_content", "izzy.setup_settings"]);
+  return { lists: await ofLists(account.user_id, account.account_id) };
+};
 export const ppvsHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, SHARED_READ);
   const kind = ctx.url.searchParams.get("kind");
-  const id = await accountId(ctx);
-  return { ppvs: kind === "best" || kind === "mass" ? await widelySentMessages(id, kind) : await sentPpvs(id) };
+  return { ppvs: kind === "best" || kind === "mass" ? await widelySentMessages(account.account_id, kind) : await sentPpvs(account.account_id) };
 };
 export const advancedHandler: Handler = async (ctx) => {
-  await updateAdvanced(await accountId(ctx), parseBody(z.unknown(), await ctx.json()));
+  const account = await requireAccountAccess(ctx, "izzy.setup_settings");
+  await updateAdvanced(account.account_id, parseBody(z.unknown(), await ctx.json()));
   return { ok: true };
 };
 export const fanPreviewHandler: Handler = async (ctx) => {
-  const b = parseBody(z.object({ rules: z.unknown(), q: z.string().max(60).optional(), page: z.number().int().min(1).max(100000).optional(), size: z.number().int().min(5).max(100).optional(), desc: z.boolean().optional() }), await ctx.json());
-  return previewFans(await accountId(ctx), b.rules, b.q ?? "", { page: b.page ?? 1, size: b.size ?? 10, desc: b.desc ?? true });
+  const account = await requireAccountAccess(ctx, ["workspace.fan_lists", "izzy.setup_settings", "izzy.setup_content"]);
+  const b = parseBody(z.object({ rules: z.unknown(), q: z.string().max(60).optional(), page: z.number().int().min(1).max(100000).optional(), size: z.number().int().min(5).max(500).optional(), desc: z.boolean().optional(), sort: z.enum(["spend", "joined", "last", "name"]).optional(), listId: z.number().int().optional() }), await ctx.json());
+  return previewFans(account.account_id, b.rules, b.q ?? "", { page: b.page ?? 1, size: b.size ?? 10, desc: b.desc ?? true, sort: b.sort }, b.listId);
+};
+export const listMembersHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "workspace.fan_lists");
+  const listId = Number(ctx.params.listId);
+  if (!Number.isInteger(listId)) throw new HttpError(400, "Bad list");
+  const b = parseBody(z.object({ fanIds: z.array(z.string().max(40)).min(1).max(500), action: z.enum(["add", "remove"]) }), await ctx.json());
+  return changeListMembers(account.account_id, listId, b.fanIds, b.action);
 };
 export const targetingHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, ["izzy.setup_settings", "izzy.turn_on_time_wasters"]);
   const b = parseBody(z.object({ chats: z.unknown().optional(), bump: z.unknown().optional() }), await ctx.json());
-  await updateTargeting(await accountId(ctx), b);
+  const current = cleanTargeting((await bioRowOf(account.account_id)).targeting);
+  const next = cleanTargeting({ chats: b.chats ?? current.chats, bump: b.bump ?? current.bump });
+  const timeWastersChanged = JSON.stringify(next.chats.timeWasters) !== JSON.stringify(current.chats.timeWasters);
+  const chatsOtherChanged = JSON.stringify({ ...next.chats, timeWasters: null }) !== JSON.stringify({ ...current.chats, timeWasters: null });
+  const bumpChanged = JSON.stringify(next.bump) !== JSON.stringify(current.bump);
+  if (timeWastersChanged) await requirePermission(ctx.user.id, "izzy.turn_on_time_wasters");
+  if (chatsOtherChanged || bumpChanged) await requirePermission(ctx.user.id, "izzy.setup_settings");
+  if (!timeWastersChanged && !chatsOtherChanged && !bumpChanged) await requirePermission(ctx.user.id, ["izzy.setup_settings", "izzy.turn_on_time_wasters"]);
+  await updateTargeting(account.account_id, b);
   return { ok: true };
 };
 export const vaultThumbHandler: Handler = async (ctx) => {
-  const res = await vaultThumb(ctx.user.id, await accountId(ctx), (ctx.url.searchParams.get("id") ?? "").slice(0, 40));
+  const account = await requireAccountAccess(ctx, VAULT_READ);
+  const res = await vaultThumb(account.user_id, account.account_id, (ctx.url.searchParams.get("id") ?? "").slice(0, 40));
   if (!res || !res.body || !(res.headers.get("content-type") ?? "").startsWith("image/")) throw new HttpError(404, "Not available");
   return new Response(res.body, { headers: { "Content-Type": res.headers.get("content-type")!, "Cache-Control": "private, max-age=600", "X-Content-Type-Options": "nosniff" } });
 };
 
 export const importListHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "workspace.fan_lists");
   const b = parseBody(z.object({ name: text(60).min(1, "Give the list a name"), ofId: z.string().regex(/^[\w-]{1,30}$/) }), await ctx.json());
-  await importOfList(ctx.user.id, await accountId(ctx), b.name, b.ofId);
+  await importOfList(account.user_id, account.account_id, b.name, b.ofId);
   return { ok: true };
 };

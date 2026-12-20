@@ -2,8 +2,9 @@
 import { Loading } from "@/components/common/Loading.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { useMemo, useState, type ReactNode } from "react";
-import { FileTextIcon, HourglassIcon, ListIcon, PlusIcon, SearchIcon, SparkIcon, UserIcon } from "@/components/common/icons.tsx";
+import { CloseIcon, FileTextIcon, HourglassIcon, ListIcon, PlusIcon, SearchIcon, SparkIcon, UserIcon } from "@/components/common/icons.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
+import { Select } from "@/components/common/Select.tsx";
 import { Pager, usePaging } from "@/components/common/Pager.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import type { Item, ItemData, ScriptStart, ScriptStep } from "../types.ts";
@@ -59,7 +60,7 @@ function ScriptEditor({ draft, creator, products, onSave, onClose }: { draft: Dr
       <Row icon={<ListIcon />} title="Script Name"><input aria-label="Script name" autoFocus placeholder='e.g. "New Fans", "Gym Fan Intro", "Feet Lovers Night Flow"' value={d.name} onChange={(e) => set({ name: e.target.value })} /></Row>
       <Row icon={<FileTextIcon />} title="Trigger" hint="Define when this script should start."><textarea aria-label="Trigger" placeholder={`e.g. 'Fan mentions the gym', 'New subscriber after 7 days', 'Nighttime in creator's timezone'`} value={d.trigger} onChange={(e) => set({ trigger: e.target.value })} /></Row>
       <Row icon={<SparkIcon />} title="Starts by itself" hint="Start the script on an event or on keywords. 'Jazz decides' only gives Jazz the trigger text.">
-        <select aria-label="Starts by itself" value={d.startsOn ?? "jazz"} onChange={(e) => set({ startsOn: e.target.value as ScriptStart })}>{STARTS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>
+        <Select ariaLabel="Starts by itself" value={d.startsOn ?? "jazz"} options={STARTS.map((x) => ({ value: x.value, label: x.label }))} onChange={(v) => set({ startsOn: v as ScriptStart })} />
         {d.startsOn === "keywords" && <input aria-label="Keywords" placeholder="Keywords, comma separated: e.g. too expensive, discount, cheaper" value={kwText} onChange={(e) => setKwText(e.target.value)} />}
       </Row>
       <Row icon={<HourglassIcon />} title="Expiration Time" hint="If the fan disappears for longer than this time, the script will expire and Jazz will switch back to her default mode."><span className="num-field"><input type="number" min={0} step="0.5" aria-label="Expiration time" value={d.expiresHours ?? 6} onChange={(e) => set({ expiresHours: Math.max(0, Number(e.target.value)) })} /><span className="muted">hours</span></span></Row>
@@ -71,17 +72,25 @@ function ScriptEditor({ draft, creator, products, onSave, onClose }: { draft: Dr
       </Row>
       <Row icon={<ListIcon />} title="Script Steps" hint="Add steps in the order Jazz should follow. Each step is either an instruction block or a specific message. Message steps can optionally include a bundle.">
         {d.steps.map((s, i) => (
-          <div className="row step" key={i}>
-            <div className="grow step-body">
-              <textarea aria-label={`Step ${i + 1}`} placeholder="The message to send (use {name} for the fan's first name)" value={s} onChange={(e) => set({ steps: d.steps.map((x, k) => (k === i ? e.target.value : x)) })} />
-              <div className="row step-opts">
-                <select aria-label={`How step ${i + 1} is written`} value={opt(i).mode ?? "exact"} onChange={(e) => setOpt(i, { mode: e.target.value as "exact" | "rewrite" })}><option value="exact">Word for word</option><option value="rewrite">Jazz writes it in her voice</option></select>
-                <select aria-label={`When step ${i + 1} goes out`} value={opt(i).afterReply === false ? "wait" : "reply"} onChange={(e) => setOpt(i, e.target.value === "reply" ? { afterReply: undefined, waitMinutes: undefined } : { afterReply: false })}><option value="reply">{i === 0 ? "Right away" : "After the fan answers"}</option><option value="wait">After a wait</option></select>
+          <div className="step-card" key={i}>
+            <div className="step-head">
+              <span className="step-num" aria-hidden="true">{i + 1}</span>
+              <b>Step {i + 1}</b>
+              <button type="button" className="ghost step-x" aria-label={`Remove step ${i + 1}`} onClick={() => set({ steps: d.steps.filter((_, k) => k !== i), stepOptions: (d.stepOptions ?? []).filter((_, k) => k !== i) })}><CloseIcon /></button>
+            </div>
+            <textarea aria-label={`Step ${i + 1}`} placeholder="The message to send (use {name} for the fan's first name)" value={s} onChange={(e) => set({ steps: d.steps.map((x, k) => (k === i ? e.target.value : x)) })} />
+            <div className="step-opts">
+              <div className="step-opt"><span className="step-opt-label">How it is written</span>
+                <Select ariaLabel={`How step ${i + 1} is written`} value={opt(i).mode ?? "exact"} options={[{ value: "exact", label: "Word for word" }, { value: "rewrite", label: "In her voice (Jazz)" }]} onChange={(v) => setOpt(i, { mode: v as "exact" | "rewrite" })} />
+              </div>
+              <div className="step-opt"><span className="step-opt-label">When it goes out</span>
+                <Select ariaLabel={`When step ${i + 1} goes out`} value={opt(i).afterReply === false ? "wait" : "reply"} options={[{ value: "reply", label: i === 0 ? "Right away" : "After the fan answers" }, { value: "wait", label: "After a wait" }]} onChange={(v) => setOpt(i, v === "reply" ? { afterReply: undefined, waitMinutes: undefined } : { afterReply: false })} />
                 {opt(i).afterReply === false && <span className="num-field"><input type="number" min={0} max={10080} aria-label={`Wait before step ${i + 1}`} value={opt(i).waitMinutes ?? 0} onChange={(e) => setOpt(i, { waitMinutes: Math.max(0, Number(e.target.value)) })} /><span className="muted">min</span></span>}
-                <select aria-label={`Product on step ${i + 1}`} value={opt(i).productId == null ? "" : String(opt(i).productId)} onChange={(e) => setOpt(i, { productId: e.target.value === "" ? null : Number(e.target.value) })}><option value="">No product</option><option value="0">The product that best fits what the fan asked for</option>{opt(i).productId && !products.some((p) => p.id === opt(i).productId) && <option value={String(opt(i).productId)}>(product off or deleted: nothing is attached)</option>}{products.map((p) => <option key={p.id} value={p.id}>{p.data.name} · ${p.data.price}</option>)}</select>
+              </div>
+              <div className="step-opt"><span className="step-opt-label">Product</span>
+                <Select ariaLabel={`Product on step ${i + 1}`} value={opt(i).productId == null ? "" : String(opt(i).productId)} options={[{ value: "", label: "No product" }, { value: "0", label: "The product that best fits what the fan asked for" }, ...(opt(i).productId && !products.some((p) => p.id === opt(i).productId) ? [{ value: String(opt(i).productId), label: "(product off or deleted: nothing is attached)" }] : []), ...products.map((p) => ({ value: String(p.id), label: `${p.data.name} · $${p.data.price}` }))]} onChange={(v) => setOpt(i, { productId: v === "" ? null : Number(v) })} />
               </div>
             </div>
-            <button type="button" aria-label={`Remove step ${i + 1}`} onClick={() => set({ steps: d.steps.filter((_, k) => k !== i), stepOptions: (d.stepOptions ?? []).filter((_, k) => k !== i) })}>✕</button>
           </div>
         ))}
         <div className="row"><button type="button" className="grow" onClick={() => set({ steps: [...d.steps, ""] })}><PlusIcon /> Add Step</button><button type="button" onClick={() => set({ steps: TEMPLATE })}><SparkIcon /> Start With Template</button></div>

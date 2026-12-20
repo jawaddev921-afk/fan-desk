@@ -22,5 +22,5 @@ test("common passwords are refused, whatever the letter case", () => {
 test("one repeated character and the email itself are refused", () => {
   assert.match(passwordProblems("aaaaaaaaaaaa")[0], /repeat/);
   assert.match(passwordProblems("sara@example.com", "Sara@Example.com")[0], /email/);
-  assert.match(passwordProblems("jane.doe", "jane.doe@example.com")[0], /email/);
+  assert.match(passwordProblems("jane.doe.123", "jane.doe.123@example.com")[0], /email/);
 });

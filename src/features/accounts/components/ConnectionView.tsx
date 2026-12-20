@@ -7,6 +7,7 @@ import { Avatar } from "@/components/common/Avatar.tsx";
 import type { MeView } from "../types.ts";
 import { useSession } from "./session.tsx";
 import { useRefreshAccounts } from "./useRefreshAccounts.ts";
+import { can } from "../types.ts";
 
 type SaveResult = { imported: { imported: number; conflicts: string[] }; me: MeView };
 
@@ -48,9 +49,19 @@ export function ConnectionView() {
   const [replacing, setReplacing] = useState(false);
   const [registering, setRegistering] = useState(false);
   const c = me?.connection;
+  const canManage = can(me, "team.add_remove_creators");
+  const isMember = me?.role === "chatter";
   if (!me) return null;
 
   if (!c) {
+    if (isMember) {
+      return (
+        <div className="card">
+          <h2>OFMAPI connection</h2>
+          <div className="muted">Your team owner connected OFMAPI and manages its key. Team members work on the accounts assigned to them and cannot add their own OFMAPI key.</div>
+        </div>
+      );
+    }
     return (
       <div className="card">
         <h2>Connect your OFMAPI key</h2>
@@ -73,22 +84,23 @@ export function ConnectionView() {
         <div>Key ending <code>…{c.keyLast4}</code>{c.teamName && <> · team <b>{c.teamName}</b></>}{c.creditsBalance != null && ` · ${c.creditsBalance} credits left`}</div>
         <div className="muted">Your key is stored encrypted on the server and is never shown again.</div>
         <div className="row mt12">
-          <button onClick={refresh} disabled={refreshing}>{refreshing ? "Refreshing…" : "Refresh accounts"}</button>
-          <button onClick={() => setReplacing((v) => !v)} aria-expanded={replacing}>Replace key</button>
-          <button
+          <button onClick={refresh} disabled={refreshing || !canManage}>{refreshing ? "Refreshing…" : "Refresh accounts"}</button>
+          {!isMember && <button onClick={() => setReplacing((v) => !v)} aria-expanded={replacing} disabled={!canManage}>Replace key</button>}
+          {!isMember && <button
             className="danger"
+            disabled={!canManage}
             onClick={() =>
               void run(async () => {
-                if (!(await confirm("Remove your OFMAPI key and delete its chats from Fan Desk? The AI will stop replying. You can connect again and the last 90 days are imported again.", "Disconnect"))) return;
+                if (!(await confirm("Remove your OFMAPI key and delete its chats from Fan Desk? The AI will stop replying. You can connect again and every chat is imported again.", "Disconnect"))) return;
                 const r = await call<{ me: MeView }>("DELETE", "/api/connection");
                 setMe(r.me);
               })
             }
           >
             Disconnect
-          </button>
+          </button>}
         </div>
-        {replacing && <div className="mt10"><KeyForm label="New OFMAPI key" submitLabel="Save key" /></div>}
+        {replacing && !isMember && <div className="mt10"><KeyForm label="New OFMAPI key" submitLabel="Save key" /></div>}
       </div>
 
       <div className="card">
@@ -103,7 +115,7 @@ export function ConnectionView() {
         <div className="row mt10">
           <button
             className="primary"
-            disabled={!wh.publicUrlConfigured || registering}
+            disabled={!wh.publicUrlConfigured || registering || !canManage}
             onClick={async () => {
               setRegistering(true);
               await run(async () => {

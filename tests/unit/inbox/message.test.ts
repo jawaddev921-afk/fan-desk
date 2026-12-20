@@ -34,3 +34,14 @@ test("locked media is described with what the provider does send: kind, video le
   assert.equal(lockedLabel([{ type: "video", price: 21.3, duration: 500 }]), "Locked video \u00b7 8:20 \u00b7 $21.30"); // two decimals when it has cents
   assert.equal(lockedLabel([]), "");
 });
+
+test("previewOf turns our own notes into plain words for the chat list", async () => {
+  const { previewOf } = await import("../../../src/features/inbox/schema.ts");
+  assert.equal(previewOf("hey  you\nthere"), "hey you there");
+  assert.equal(previewOf("[tip $5]"), "Tip received $5");
+  assert.equal(previewOf("[PPV purchase $12]"), "PPV unlocked $12");
+  assert.equal(previewOf("[tip] thanks babe $10"), "Tip: thanks babe $10");
+  assert.equal(previewOf("[sent 2 media]"), "2 media");
+  assert.equal(previewOf("[empty message]"), "");
+  assert.equal(previewOf(null), "");
+});

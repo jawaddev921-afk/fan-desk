@@ -1,17 +1,17 @@
 import "server-only";
 import crypto from "node:crypto";
 import { singleton } from "../../lib/singleton.ts";
-import { HttpError } from "../../lib/http.ts";
+import { HttpError, must } from "../../lib/http.ts";
 import { setAiEnabled } from "../accounts/queries.ts";
 import { apiFor, requireConnection } from "../accounts/service.ts";
 import { rateLimit } from "../auth/service.ts";
 import * as q from "./queries.ts";
 import { getAccount } from "../accounts/queries.ts";
-import { getFan, herTypicalWords, recentMessages, recentPpvs, setFanStats, widelySent, type Fan } from "../inbox/queries.ts";
+import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
-import { bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type BioValues } from "./schema.ts";
-import type { CreatorView, FanPreview, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
+import { asksForStory, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type BioValues } from "./schema.ts";
+import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
 
 // ---- bio, train and flags
 export async function creatorOf(accountId: string): Promise<CreatorView> {
@@ -51,9 +51,9 @@ export async function copyFrom(what: "bio" | "train", toAccountId: string, fromA
   await q.saveTrain(toAccountId, train);
 }
 
-export async function updateFlags(userId: number, accountId: string, patch: { enabled?: boolean; bump?: boolean; handleChats?: boolean }): Promise<void> {
+export async function updateFlags(ownerUserId: number, accountId: string, patch: { enabled?: boolean; bump?: boolean; handleChats?: boolean }): Promise<void> {
   if (patch.handleChats !== undefined) {
-    if (patch.handleChats) await requireConnection(userId); // same rule as the Assistant settings: AI needs a connection
+    if (patch.handleChats) await requireConnection(ownerUserId); // same rule as the Assistant settings: AI needs a connection
     await setAiEnabled(accountId, patch.handleChats);
   }
   const { flags } = await q.bioRowOf(accountId);
@@ -186,6 +186,24 @@ export async function ofLists(userId: number, accountId: string): Promise<OfList
   return (Array.isArray(r.body?.lists) ? r.body.lists : []).filter((l: any) => l?.id != null).map((l: any) => ({ id: String(l.id), name: htmlToText(String(l.name ?? "List")), type: String(l.type ?? ""), usersCount: Number(l.usersCount) || 0 }));
 }
 
+const FOLLOWING_PAGES = 10; // the first ten pages of the creators the account follows are enough for a tag list
+/** The creators the account follows, for "Tag creator" (a message can tag them as collaborators). */
+export async function followingsOf(userId: number, accountId: string): Promise<Following[]> {
+  const api = await apiFor(userId);
+  const out: Following[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < FOLLOWING_PAGES; i++) {
+    const r = await api.followings(accountId, cursor);
+    if (!r.ok) throw new HttpError(502, "Could not read the creators you follow right now.");
+    for (const f of Array.isArray(r.body?.followings) ? r.body.followings : []) {
+      if (typeof f?.id === "number") out.push({ id: f.id, username: f.username ? String(f.username) : null, name: htmlToText(String(f.name || f.username || f.id)), avatar: typeof f.avatar === "string" ? f.avatar : null });
+    }
+    if (!r.body?.hasMore || !r.body?.cursor) break;
+    cursor = String(r.body.cursor);
+  }
+  return out;
+}
+
 /** PPVs sent from this account, from the chats we have stored. */
 export async function sentPpvs(accountId: string): Promise<SentPpv[]> {
   return (await recentPpvs(accountId)).map((p) => ({ text: p.text, price: p.price, sentAt: p.sentAt, media: p.media.map((m) => ({ id: String(m.id), type: m.type })) }));
@@ -198,6 +216,11 @@ export async function widelySentMessages(accountId: string, kind: "best" | "mass
 
 // ---- fan lists copied from OnlyFans: the members arrive a few pages at a time (the worker calls runListSyncs)
 const LIST_CAP = 2000; // the first 2000 members of a list are copied
+
+/** Puts the chosen fans on a list or takes them off (a list made by hand is filled this way). */
+export async function changeListMembers(accountId: string, listId: number, fanIds: string[], action: "add" | "remove"): Promise<{ changed: number; count: number }> {
+  return must(await q.changeMembers(accountId, listId, fanIds, action));
+}
 
 export async function importOfList(userId: number, accountId: string, name: string, ofId: string): Promise<void> {
   const lists = await ofLists(userId, accountId);
@@ -229,14 +252,15 @@ export async function runListSyncs(): Promise<void> {
 const STATS_TTL = 6 * 60 * 60 * 1000;
 /** The fan with spend and subscribe date read from the provider if ours are older than six hours. A provider error keeps what we have. */
 async function withStats(userId: number, accountId: string, fan: Fan): Promise<Fan> {
-  if (fan.stats_at && Date.now() - fan.stats_at < STATS_TTL) return fan;
+  if (fan.stats_at && fan.stats_v === SPEND_VERSION && Date.now() - fan.stats_at < STATS_TTL) return fan;
   try {
     const api = await apiFor(userId);
     let total: number | null = null;
     let since: number | null = null;
     const spend = await api.fansSpend(accountId, [fan.fan_id]);
     const row = spend.ok ? spend.body?.fans?.[0] : null;
-    if (row?.available !== false && typeof row?.total === "number") total = row.total;
+    // Like SuperCreator's Total Spend: tips, PPVs and posts, NOT the subscription fee (a fan who only pays the monthly price has spent nothing extra).
+    if (row?.available !== false && typeof row?.total === "number") total = Math.max(0, row.total - (typeof row.subscriptions === "number" ? row.subscriptions : 0));
     if (fan.username) {
       const found = await api.fansSearch(accountId, fan.username);
       const mine = found.ok ? (found.body?.fans ?? []).find((f: any) => String(f?.id) === fan.fan_id) : null;
@@ -246,6 +270,29 @@ async function withStats(userId: number, accountId: string, fan: Fan): Promise<F
     return (await getFan(accountId, fan.fan_id)) ?? fan;
   } catch {
     return fan;
+  }
+}
+
+const SPEND_BATCH = 20; // the provider reads up to 20 fans' spend in one call
+const SPEND_BATCHES = 10; // calls per account per round
+/** Reads the spend of fans that never had it (the import does not fetch it): 20 fans per call, the fans with a chat first, then the roster. A round reads up to 200 fans per account; the provider being busy ends the round. */
+export async function runSpendFill(): Promise<void> {
+  for (const { account_id, busy } of await q.accountsWithoutStats()) { // while the chats or the roster are being imported only the fans with a chat are read, one call a round: the import's calls go to the import
+    const account = await getAccount(account_id);
+    if (!account) continue;
+    const api = await apiFor(account.user_id, "import");
+    for (let i = 0; i < (busy ? 1 : SPEND_BATCHES); i++) {
+      const ids = await q.fansWithoutStatsOf(account_id, SPEND_BATCH, busy);
+      if (!ids.length) break;
+      const r = await api.fansSpend(account_id, ids);
+      if (!r.ok) break; // busy or refused: the next round tries again
+      const rows = new Map<string, any>((Array.isArray(r.body?.fans) ? r.body.fans : []).map((x: any) => [String(x.fanId), x]));
+      for (const id of ids) { // a fan the provider did not answer for is marked as read with no number, so he does not block the rest
+        const row = rows.get(id);
+        const total = row?.available !== false && typeof row?.total === "number" ? Math.max(0, row.total - (typeof row.subscriptions === "number" ? row.subscriptions : 0)) : null;
+        await setFanStats(account_id, id, total, null);
+      }
+    }
   }
 }
 
@@ -277,7 +324,13 @@ export async function targetingVerdict(userId: number, accountId: string, fanId:
 
 // ---- what the writer is told about the creator
 /** The profile text for the writer prompt (Bio, Train answers, live updates, live products) and the product prices it may quote. */
-export async function writerContext(accountId: string, focus?: string): Promise<{ text: string; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
+/** The words and phrases the creator told Jazz never to use (the Bio's "avoid words"), lower case. */
+export async function avoidWordsOf(accountId: string): Promise<string[]> {
+  const v = (await q.bioRowOf(accountId)).bio.avoid_words;
+  return (Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean);
+}
+
+export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
   const [typical, row, updates, products, samples, scripts] = await Promise.all([herTypicalWords(accountId), q.bioRowOf(accountId), itemsOf(accountId, "update"), itemsOf(accountId, "product"), itemsOf(accountId, "sample"), itemsOf(accountId, "script")]);
   const now = Date.now();
   const live = products.filter((p) => p.live);
@@ -293,23 +346,44 @@ export async function writerContext(accountId: string, focus?: string): Promise<
       typicalWords: typical ?? undefined,
       // a small local model reads about 35 tokens a second on a CPU: a shorter profile is the difference between 15 and 60 seconds
       ...(config.aiProvider === "ollama" ? { maxExamples: 3, maxChars: 3200 } : {}),
+      ...limits, // the free demo model has a small per-minute token allowance: a shorter profile
     }),
     prices: live.map((p) => p.data.price),
     lowercase: row.bio.capitalization === "Lowercase",
     emojis: bioEmojis(row.bio),
     fallback: closestAnswer(row.train, samples.map((x) => ({ id: x.id, fan: x.data.fan })), focus ?? "") ?? "mm keep going 😏 tell me more",
     closest: closestAnswer(row.train, samples.map((x) => ({ id: x.id, fan: x.data.fan })), focus ?? ""),
-    maxWords: Math.min(40, Math.max(10, (typical ?? 8) * 2 + 2)), // twice her usual length is already long for her (8 words when we do not know yet)
+    maxWords: Math.min(asksForStory(focus ?? "") ? 60 : 40, Math.max(10, (typical ?? 8) * 2 + 2) * (asksForStory(focus ?? "") ? 2 : 1)), // twice her usual length is already long for her (8 words when we do not know yet); a story or details she is asked for may be twice that
     botAnswer: !!row.bio.not_creator_reply?.toString().trim(), // the creator wrote what to say, so the model may use it
   };
 }
 
 
 // ---- fan list rules: who matches (live preview)
-export async function previewFans(accountId: string, rules: unknown, search: string, page = { page: 1, size: 50, desc: true }): Promise<FanPreview> {
-  const { sum, rows } = await q.fansMatching(accountId, cleanGroup(rules), search, Date.now(), page);
+export async function previewFans(accountId: string, rules: unknown, search: string, page: { page: number; size: number; desc: boolean; sort?: q.FanSort } = { page: 1, size: 50, desc: true }, listId?: number): Promise<FanPreview> {
+  const { sum, rows } = await q.fansMatching(accountId, cleanGroup(rules), search, Date.now(), page, listId);
+  const lists = await q.listNamesOf(accountId, rows.map((r) => r.fan_id));
+  const tips = (await ledgerRead(accountId)) ? await tipsOf(accountId, rows.map((r) => r.fan_id)) : null; // null until the whole ledger was read once: a missing tip is not a zero
   return {
     total: sum.n, spend: sum.spend, buckets: [sum.b0, sum.b1, sum.b2, sum.b3],
-    fans: rows.map((r) => ({ id: r.fan_id, username: r.username, name: r.name, spend: r.total_spend, lastMessageAt: r.last_message_at, subscribedAt: r.subscribed_at, human: r.mode === "human", avatar: r.avatar_url })),
+    fans: rows.map((r) => ({ id: r.fan_id, username: r.username, name: r.name, spend: r.total_spend, spendKnown: r.stats_at != null || r.total_spend > 0, lastMessageAt: r.last_message_at, subscribedAt: r.subscribed_at, expiresAt: r.expires_at, lastPaidAt: r.last_paid_at, tier: r.tier, hasChat: r.has_chat, tips: tips ? (tips.get(r.fan_id) ?? 0) : null, lists: lists.get(r.fan_id) ?? [], human: r.mode === "human", avatar: r.avatar_url })),
   };
+}
+
+// ---- bump on a post like
+/**
+ * The bump message to draft for a fan who just liked a post, or null (switched off, a person has the chat, messaged recently, no live bump fits, all already sent).
+ * shortcut: the "Exclude fans from Bump" new/old-fan rules are not applied here, only the fan lists; it is only ever a draft a person approves.
+ */
+export async function engageBump(accountId: string, fan: Fan, lastOutAt: number, sentTexts: string[], now = Date.now()): Promise<{ text: string; price: number; media: string[] } | null> {
+  const c = await creatorOf(accountId);
+  if (!c.flags.enabled || !c.flags.bump || !c.advanced.triggers.engage) return null;
+  const recent = Math.max(fan.last_message_at ?? 0, lastOutAt);
+  if (recent && now - recent < c.advanced.noBumpHours * 3_600_000) return null;
+  const lists = await q.listIdsOf(accountId, fan.fan_id);
+  if (c.targeting.bump.excludeLists.some((id) => lists.includes(id))) return null;
+  const name = fan.name?.trim() || "babe";
+  const fits = (await itemsOf(accountId, "bump")).filter((b) => b.live && b.data.trigger === "Engaged with a post" && !b.data.neverLists.some((id) => lists.includes(id)) && (!b.data.onlyLists.length || b.data.onlyLists.some((id) => lists.includes(id))));
+  const pick = fits.map((b) => ({ text: b.data.message.replace(/\{name\}/g, name), price: b.data.price, media: b.data.media.map((m) => m.id) })).find((b) => !sentTexts.includes(b.text));
+  return pick ?? null;
 }

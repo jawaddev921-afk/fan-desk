@@ -26,14 +26,30 @@ export const config = {
   get trustProxy() {
     return process.env.TRUST_PROXY === "true";
   },
+  /** The least time between two reads for one key (OFMAPI allows 100 a minute, shared by the chats, the roster, the spend and the polls). 0 against a fake provider (OFMAPI_BASE_URL set) unless OFMAPI_MIN_GAP_MS says otherwise. */
+  get ofmapiMinGapMs() {
+    const v = process.env.OFMAPI_MIN_GAP_MS;
+    return v !== undefined ? Number(v) || 0 : process.env.OFMAPI_BASE_URL ? 0 : 650;
+  },
+  /** The least time between two reads of the background import (chats, roster, spend) of one key: about 10 calls a minute, kind to OnlyFans. 0 against a fake provider unless OFMAPI_IMPORT_GAP_MS says otherwise. */
+  get ofmapiImportGapMs() {
+    const v = process.env.OFMAPI_IMPORT_GAP_MS;
+    return v !== undefined ? Number(v) || 0 : process.env.OFMAPI_BASE_URL ? 0 : 6000;
+  },
   get ofmapiBaseUrl() {
     return (process.env.OFMAPI_BASE_URL ?? "https://api.ofmapi.com/v1").replace(/\/+$/, "");
   },
-  get aiProvider(): "claude" | "ollama" {
-    return process.env.AI_PROVIDER === "ollama" ? "ollama" : "claude";
+  /** "ollama" only for local development; otherwise each user's own Venice key (Jazz tab) writes the drafts. */
+  get aiProvider(): "ollama" | "none" {
+    return process.env.AI_PROVIDER === "ollama" ? "ollama" : "none";
   },
-  get aiModel() {
-    return process.env.AI_MODEL ?? "claude-sonnet-5-5";
+  /** A free OpenAI-compatible model used ONLY by Try Jazz (made-up messages) when the user has no key of their own. Never for real chats. Needs all three. */
+  get demoAi(): { url: string; key: string; model: string } | null {
+    const url = process.env.AI_DEMO_URL, key = process.env.AI_DEMO_KEY, model = process.env.AI_DEMO_MODEL;
+    return url && key && model ? { url: url.replace(/\/+$/, ""), key, model } : null;
+  },
+  get veniceBaseUrl() {
+    return (process.env.VENICE_BASE_URL ?? "https://api.venice.ai/api/v1").replace(/\/+$/, "");
   },
   get ollamaUrl() {
     return process.env.OLLAMA_URL ?? "http://localhost:11434";
@@ -69,6 +85,10 @@ export const config = {
   /** Shared secret the host's cron sends to /api/cron/tick. Unset: the endpoint is off. */
   get cronSecret() {
     return process.env.CRON_SECRET ?? "";
+  },
+  /** Optional: a session-mode or direct URL used only to apply migrations (they take a session advisory lock). Set it when DATABASE_URL is a transaction pooler (Supabase port 6543). */
+  get migrateUrl() {
+    return process.env.DATABASE_MIGRATE_URL || null;
   },
   get dbPoolMax() {
     return Number(process.env.DB_POOL_MAX ?? 5);

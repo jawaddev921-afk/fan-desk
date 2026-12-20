@@ -12,6 +12,7 @@ try {
   check("the cron endpoint refuses a call without its secret", (await fetch(`${BASE}/api/cron/tick`)).status === 401);
   check("the cron endpoint refuses a wrong secret", (await fetch(`${BASE}/api/cron/tick`, { headers: { Authorization: "Bearer nope" } })).status === 401);
   check("the cron endpoint runs a tick with the right secret", (await fetch(`${BASE}/api/cron/tick`, { headers: { Authorization: "Bearer e2e-cron-secret" } })).status === 200);
+  check("the cron endpoint answers at once with ?async=1 (an outside pinger)", (await fetch(`${BASE}/api/cron/tick?async=1`, { headers: { Authorization: "Bearer e2e-cron-secret" } })).status === 200);
   const home = await fetch(`${BASE}/`, { redirect: "manual" });
   check("a logged-out visitor is sent to /login", home.status === 307 && new URL(home.headers.get("location") ?? "", BASE).pathname === "/login", `${home.status} ${home.headers.get("location")}`);
   const page = await fetch(`${BASE}/login`);
@@ -27,12 +28,13 @@ try {
 
   // ---- signup / login
   const u1 = new Client(), u2 = new Client();
-  check("weak password rejected", (await u1.call("POST", "/api/auth/signup", { email: "one@example.com", password: "short", terms: true })).status === 400);
+  check("weak password rejected", (await u1.call("POST", "/api/auth/signup", { name: "Test User", email: "one@example.com", password: "short", terms: true })).status === 400);
   const bad = await new Client().call("POST", "/api/auth/signup", { email: "not-an-email", password: "password123" });
   check("signup reports every problem at once, per field (email, password, consent)", bad.status === 400 && !!bad.json.fields?.email && /too common/.test(bad.json.fields?.password) && !!bad.json.fields?.terms, bad.text);
-  check("consent is required even with a good email and password", (await new Client().call("POST", "/api/auth/signup", { email: "noterms@example.com", password: "correct-horse-battery" })).json.fields?.terms !== undefined);
-  check("signup works", (await u1.call("POST", "/api/auth/signup", { email: "one@example.com", password: "correct-horse-battery", terms: true })).status === 200 && u1.cookie.startsWith("sid="));
-  check("duplicate email rejected", (await new Client().call("POST", "/api/auth/signup", { email: "ONE@example.com", password: "correct-horse-battery", terms: true })).status === 409)
+  check("consent is required even with a good email and password", (await new Client().call("POST", "/api/auth/signup", { name: "Test User", email: "noterms@example.com", password: "correct-horse-battery" })).json.fields?.terms !== undefined);
+  const su = await u1.call("POST", "/api/auth/signup", { name: "Test User", email: "one@example.com", password: "correct-horse-battery", terms: true });
+  check("signup works", su.status === 200 && u1.cookie.startsWith("sid="), `${su.status} ${su.text} cookie=${u1.cookie}`);
+  check("duplicate email rejected", (await new Client().call("POST", "/api/auth/signup", { name: "Test User", email: "ONE@example.com", password: "correct-horse-battery", terms: true })).status === 409)
   check("signup stored when the user accepted the terms", (await q("SELECT terms_accepted_at FROM users WHERE email='one@example.com'"))[0]?.terms_accepted_at > 0);
   check("wrong password rejected", (await new Client().call("POST", "/api/auth/login", { email: "one@example.com", password: "wrong-password-1" })).status === 401);
   check("no session → 401", (await new Client().call("GET", "/api/me")).status === 401);
@@ -151,7 +153,7 @@ try {
   check("AI usage is logged", usage.status === 200 && usage.json.byModel[0]?.calls > 3, usage.text);
 
   // ---- tenant isolation
-  check("user 2 signs up and connects", (await u2.call("POST", "/api/auth/signup", { email: "two@example.com", password: "another-long-passphrase", terms: true })).status === 200);
+  check("user 2 signs up and connects", (await u2.call("POST", "/api/auth/signup", { name: "Test User", email: "two@example.com", password: "another-long-passphrase", terms: true })).status === 200);
   const s2 = await u2.call("PUT", "/api/connection", { apiKey: KEY2 });
   check("shared account is not taken over (1 imported, 1 conflict)", s2.json?.imported?.imported === 1 && s2.json.imported.conflicts.length === 1, s2.text);
   check("user 2 cannot read user 1's account", (await u2.call("GET", `/api/accounts/${A1}/fans`)).status === 404);

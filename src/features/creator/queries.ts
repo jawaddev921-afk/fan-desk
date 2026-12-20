@@ -1,6 +1,8 @@
 import "server-only";
 import { db } from "../../lib/db.ts";
 import type { BioValues, Rule, RuleGroup } from "./schema.ts";
+import type { FanView as Fan } from "../inbox/types.ts";
+import { SPEND_VERSION } from "../inbox/queries.ts";
 import type { ItemKind } from "./types.ts";
 
 type BioRow = { bio: BioValues; train: Record<string, string>; flags: { enabled: boolean; bump: boolean }; targeting: unknown; advanced: unknown; updated_at: number | null };
@@ -41,6 +43,10 @@ export async function itemExists(accountId: string, kind: ItemKind, id: number):
   return !!(await db.one("SELECT 1 FROM creator_items WHERE id = ? AND account_id = ? AND kind = ?", [id, accountId, kind]));
 }
 
+/** The kind of a stored item (used to enforce per-kind permissions before mutating). */
+export const itemKindOf = async (accountId: string, id: number): Promise<ItemKind | undefined> =>
+  (await db.one<{ kind: ItemKind }>("SELECT kind FROM creator_items WHERE account_id = ? AND id = ?", [accountId, id]))?.kind;
+
 // ---- "Request from Creator" links
 export const addRequest = (hash: string, accountId: string, expiresAt: number) =>
   db.run("INSERT INTO creator_requests (token_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)", [hash, accountId, expiresAt, Date.now()]);
@@ -57,6 +63,17 @@ export const addMembers = (listId: number, fanIds: string[]) =>
   fanIds.length ? db.run("INSERT INTO creator_list_members (list_id, fan_id) SELECT ?, unnest(?::text[]) ON CONFLICT DO NOTHING", [listId, fanIds]) : Promise.resolve(0);
 export async function memberCount(listId: number): Promise<number> {
   return (await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM creator_list_members WHERE list_id = ?", [listId]))!.n;
+}
+/** Adds fans (of this account) to a fan list of this account or takes them off; the new size is kept on the list. Null if the list is not this account's. */
+export async function changeMembers(accountId: string, listId: number, fanIds: string[], action: "add" | "remove"): Promise<{ changed: number; count: number } | null> {
+  if (!(await db.one("SELECT 1 FROM creator_items WHERE id = ? AND account_id = ? AND kind = 'fanlist'", [listId, accountId]))) return null;
+  const mine = (await db.all<{ fan_id: string }>("SELECT fan_id FROM fans WHERE account_id = ? AND fan_id = ANY(?::text[])", [accountId, fanIds])).map((r) => r.fan_id);
+  const before = await memberCount(listId);
+  if (action === "add") await addMembers(listId, mine);
+  else if (mine.length) await db.run("DELETE FROM creator_list_members WHERE list_id = ? AND fan_id = ANY(?::text[])", [listId, mine]);
+  const count = await memberCount(listId);
+  await db.run("UPDATE creator_items SET data = jsonb_set(jsonb_set(data, '{count}', to_jsonb(?::int)), '{updatedAt}', to_jsonb(?::bigint)) WHERE id = ?", [count, Date.now(), listId]);
+  return { changed: Math.abs(count - before), count };
 }
 /** True if the fan is on any of these lists (of this account: list ids are item ids). */
 export async function onAnyList(accountId: string, fanId: string, listIds: number[]): Promise<boolean> {
@@ -84,6 +101,7 @@ const FIELD_SQL: Record<Rule["field"], string> = {
   subscribed: "((? - subscribed_at) / 86400000.0)",
   jazz: "mode",
   escalation: "(handoff_reason IS NOT NULL)",
+  expired: "(expires_at < ?)",
 };
 function condOf(g: RuleGroup, now: number): { sql: string; params: unknown[] } | null {
   const parts: { sql: string; params: unknown[] }[] = [];
@@ -91,17 +109,21 @@ function condOf(g: RuleGroup, now: number): { sql: string; params: unknown[] } |
     if ("rules" in x) { const c = condOf(x, now); if (c) parts.push(c); continue; }
     const needsNow = x.field === "lastMessage" || x.field === "subscribed";
     if (x.field === "jazz") parts.push({ sql: "mode = ?", params: [x.value] });
+    else if (x.field === "expired") parts.push({ sql: x.value === "yes" ? FIELD_SQL.expired : "(expires_at IS NULL OR expires_at >= ?)", params: [now] }); // ended: has an end date in the past
     else if (x.field === "escalation") parts.push({ sql: `${FIELD_SQL.escalation} = ?`, params: [x.value === "yes"] });
     else parts.push({ sql: `${FIELD_SQL[x.field]} ${x.op} ?`, params: [...(needsNow ? [now] : []), Number(x.value)] });
   }
   return parts.length ? { sql: `(${parts.map((p) => p.sql).join(g.match === "all" ? " AND " : " OR ")})`, params: parts.flatMap((p) => p.params) } : null;
 }
-type FanRow = { fan_id: string; username: string | null; name: string | null; total_spend: number; last_message_at: number | null; subscribed_at: number | null; mode: string; avatar_url: string | null };
-export async function fansMatching(accountId: string, rules: RuleGroup, search: string, now: number, page: { page: number; size: number; desc: boolean } = { page: 1, size: 50, desc: true }) {
+type FanRow = { fan_id: string; username: string | null; name: string | null; total_spend: number; last_message_at: number | null; subscribed_at: number | null; expires_at: number | null; last_paid_at: number | null; tier: string | null; has_chat: boolean; mode: string; avatar_url: string | null; stats_at: number | null };
+const FAN_SORTS = { spend: "total_spend", joined: "subscribed_at", last: "last_message_at", name: "LOWER(COALESCE(name, username, ''))" } as const;
+export type FanSort = keyof typeof FAN_SORTS;
+export async function fansMatching(accountId: string, rules: RuleGroup, search: string, now: number, page: { page: number; size: number; desc: boolean; sort?: FanSort } = { page: 1, size: 50, desc: true }, listId?: number) {
   const where = ["account_id = ?"];
   const params: unknown[] = [accountId];
   const c = condOf(rules, now);
   if (c) { where.push(c.sql); params.push(...c.params); }
+  if (listId !== undefined) { where.push("fan_id IN (SELECT m.fan_id FROM creator_list_members m JOIN creator_items i ON i.id = m.list_id WHERE m.list_id = ? AND i.account_id = ?)"); params.push(listId, accountId); } // only the members of one list
   const q = search.trim().toLowerCase().slice(0, 60);
   if (q) { where.push("(LOWER(COALESCE(username, '')) LIKE ? OR LOWER(COALESCE(name, '')) LIKE ?)"); params.push(`%${q}%`, `%${q}%`); }
   const sum = await db.one<{ n: number; spend: number; b0: number; b1: number; b2: number; b3: number }>(
@@ -109,7 +131,31 @@ export async function fansMatching(accountId: string, rules: RuleGroup, search: 
        COUNT(*) FILTER (WHERE total_spend <= 0) AS b0, COUNT(*) FILTER (WHERE total_spend > 0 AND total_spend < 50) AS b1,
        COUNT(*) FILTER (WHERE total_spend >= 50 AND total_spend < 200) AS b2, COUNT(*) FILTER (WHERE total_spend >= 200) AS b3
      FROM fans WHERE ${where.join(" AND ")}`, params);
-  const rows = await db.all<FanRow>(`SELECT fan_id, username, name, total_spend, last_message_at, subscribed_at, mode, avatar_url FROM fans WHERE ${where.join(" AND ")} ORDER BY total_spend ${page.desc ? "DESC" : "ASC"}, fan_id LIMIT ? OFFSET ?`, [...params, page.size, (page.page - 1) * page.size]);
+  const rows = await db.all<FanRow>(`SELECT fan_id, username, name, total_spend, last_message_at, subscribed_at, expires_at, last_paid_at, tier, has_chat, mode, avatar_url, stats_at FROM fans WHERE ${where.join(" AND ")} ORDER BY ${FAN_SORTS[page.sort ?? "spend"]} ${page.desc ? "DESC" : "ASC"} NULLS LAST, fan_id LIMIT ? OFFSET ?`, [...params, page.size, (page.page - 1) * page.size]);
   return { sum: sum!, rows };
 }
 
+
+/** The names of the lists each of these fans is in (one query for the whole page). */
+export async function listNamesOf(accountId: string, fanIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!fanIds.length) return out;
+  const rows = await db.all<{ fan_id: string; name: string }>("SELECT m.fan_id, i.data->>'name' AS name FROM creator_list_members m JOIN creator_items i ON i.id = m.list_id WHERE i.account_id = ? AND i.kind = 'fanlist' AND m.fan_id = ANY(?::text[]) ORDER BY i.id", [accountId, fanIds]);
+  for (const r of rows) out.set(r.fan_id, [...(out.get(r.fan_id) ?? []), r.name]);
+  return out;
+}
+
+/** Accounts that still have fans whose spend was never read, and whether their import (chats or roster) is still running. */
+export const accountsWithoutStats = () => db.all<{ account_id: string; busy: boolean }>("SELECT a.account_id, (a.sync_status = 'running' OR a.roster_status = 'running') AS busy FROM accounts a WHERE EXISTS (SELECT 1 FROM fans f WHERE f.account_id = a.account_id AND f.stats_at IS NULL)");
+/** Up to `limit` fans of one account whose spend is not known (or was read with an older meaning): the ones with a chat first (newest chat first), then, unless `chatsOnly`, the rest of the roster in id order. */
+export async function fansWithoutStatsOf(accountId: string, limit: number, chatsOnly = false): Promise<string[]> {
+  const chats = await db.all<{ fan_id: string }>("SELECT fan_id FROM fans WHERE account_id = ? AND has_chat AND (stats_at IS NULL OR stats_v IS DISTINCT FROM ?) ORDER BY last_message_at DESC NULLS LAST LIMIT ?", [accountId, SPEND_VERSION, limit]);
+  const rest = chatsOnly || chats.length >= limit ? [] : await db.all<{ fan_id: string }>("SELECT fan_id FROM fans WHERE account_id = ? AND stats_at IS NULL AND NOT has_chat ORDER BY fan_id LIMIT ?", [accountId, limit - chats.length]);
+  return [...chats, ...rest].map((r) => r.fan_id);
+}
+
+/** The ids of the fan lists this fan is in. */
+export async function listIdsOf(accountId: string, fanId: string): Promise<number[]> {
+  const rows = await db.all<{ list_id: number }>("SELECT m.list_id FROM creator_list_members m JOIN creator_items i ON i.id = m.list_id WHERE i.account_id = ? AND m.fan_id = ?", [accountId, fanId]);
+  return rows.map((r) => r.list_id);
+}

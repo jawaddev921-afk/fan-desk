@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 // Runs before every page (not the API, not static files): sends logged-out visitors to /login, logged-in ones away
 // from it, and sets a Content-Security-Policy with a fresh nonce so React's own inline scripts are allowed and nothing else.
-const AUTH_PAGES = ["/login", "/signup", "/verify"];
+const AUTH_PAGES = ["/login", "/signup", "/forgot"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;

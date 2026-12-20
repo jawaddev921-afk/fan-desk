@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { must, parseBody, type Handler } from "../../lib/http.ts";
 import * as q from "./queries.ts";
+import { requireAccountAccess, requirePermission } from "../accounts/service.ts";
 import { importMessages, libraryOf, saveMessage } from "./service.ts";
 
 const MessageBody = z.object({
@@ -21,31 +22,40 @@ const ImportBody = z.object({
 });
 
 const idOf = (ctx: { params: Record<string, string> }, key: string) => must(/^\d{1,9}$/.test(ctx.params[key] ?? "") ? Number(ctx.params[key]) : null);
+const libUser = (userId: number) => requirePermission(userId, "library.use"); // read and use
+const libManage = (userId: number) => requirePermission(userId, "library.manage"); // add, change, delete
 
-export const libraryHandler: Handler = ({ user }) => libraryOf(user.id);
+export const libraryHandler: Handler = async ({ user }) => libraryOf(await libUser(user.id));
+
+/** The owner's messages for one account, for the chat composer (an approved chatter has no library of their own). Messages with no account chosen are for every account. */
+export const accountLibraryHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "library.use");
+  const lib = await libraryOf(account.user_id);
+  return { ...lib, messages: lib.messages.filter((m) => !m.accountIds.length || m.accountIds.includes(account.account_id)) };
+};
 export const addFolderHandler: Handler = async ({ user, json }) => {
-  await q.addFolder(user.id, parseBody(FolderBody, await json()).name);
+  await q.addFolder(await libManage(user.id), parseBody(FolderBody, await json()).name);
   return { ok: true };
 };
 export const deleteFolderHandler: Handler = async (ctx) => {
-  await q.deleteFolder(ctx.user.id, idOf(ctx, "id"));
+  await q.deleteFolder(await libManage(ctx.user.id), idOf(ctx, "id"));
   return { ok: true };
 };
 export const addMessageHandler: Handler = async ({ user, json }) => {
-  await saveMessage(user.id, null, parseBody(MessageBody, await json()));
+  await saveMessage(await libManage(user.id), null, parseBody(MessageBody, await json()));
   return { ok: true };
 };
 export const updateMessageHandler: Handler = async (ctx) => {
-  await saveMessage(ctx.user.id, idOf(ctx, "id"), parseBody(MessageBody, await ctx.json()));
+  await saveMessage(await libManage(ctx.user.id), idOf(ctx, "id"), parseBody(MessageBody, await ctx.json()));
   return { ok: true };
 };
 export const deleteMessageHandler: Handler = async (ctx) => {
-  await q.deleteMessage(ctx.user.id, idOf(ctx, "id"));
+  await q.deleteMessage(await libManage(ctx.user.id), idOf(ctx, "id"));
   return { ok: true };
 };
 export const saveSettingsHandler: Handler = async ({ user, json }) => {
   const b = parseBody(SettingsBody, await json());
-  await q.saveSettings(user.id, b.fallbackName, b.capitalize);
+  await q.saveSettings(await libManage(user.id), b.fallbackName, b.capitalize);
   return { ok: true };
 };
-export const importHandler: Handler = async ({ user, json }) => ({ ok: true, imported: await importMessages(user.id, parseBody(ImportBody, await json())) });
+export const importHandler: Handler = async ({ user, json }) => ({ ok: true, imported: await importMessages(await libManage(user.id), parseBody(ImportBody, await json())) });

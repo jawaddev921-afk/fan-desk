@@ -65,7 +65,7 @@ export function UpdatesPanel({ accountId, changed }: { accountId: string; change
           <tbody>
             {pageRows.map((u) => (
               <tr key={u.id}>
-                <td>{u.data.content}</td>
+                <td>{u.data.content}{u.data.auto && <span className="muted"> (added automatically)</span>}</td>
                 <td>{stateOf(u)}</td>
                 <td>{u.data.startsAt ? `${new Date(u.data.startsAt).toLocaleDateString()} – ` : "Until "}{new Date(u.data.endsAt).toLocaleDateString()}</td>
                 <td><input type="checkbox" aria-label="Live" checked={u.live} onChange={(e) => void save(u.id, e.target.checked, u.data)} /></td>

@@ -2,22 +2,54 @@
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
+import { can, type TeamPermission } from "@/features/accounts/types.ts";
 import { ProfileMenu } from "./ProfileMenu.tsx";
 import { TABS } from "@/config/navigation.ts";
+
+const TAB_PERMS: Record<string, TeamPermission[]> = {
+  "/inbox": ["inbox.view"],
+  "/communications": ["workspace.fan_lists", "workspace.automations", "library.use", "workspace.super_mass", "izzy.setup_content"],
+  "/creator": ["izzy.setup_settings", "izzy.setup_content", "izzy.turn_off", "izzy.turn_on_time_wasters", "izzy.chat_monitoring"],
+  "/assistant": ["izzy.chat_monitoring", "jazz.use", "izzy.setup_settings"],
+  "/team": ["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"],
+  "/connection": ["team.add_remove_creators"],
+};
 
 /** The top bar and the page area shared by every dashboard page. */
 export function Shell({ children }: { children: ReactNode }) {
   const { me, loading, call } = useSession();
   const pathname = usePathname();
   const router = useRouter();
-  const needsKey = !!me && !me.connection && pathname !== "/connection";
+  const [alerts, setAlerts] = useState(0); // chats that waited too long for a reply and were reported to this person
+  useEffect(() => {
+    if (!me || me.pendingTeam) return;
+    let live = true;
+    const load = () => void api<{ unread: number }>("GET", "/api/team/alerts").then((r) => live && setAlerts(r.unread)).catch(() => {});
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 30_000);
+    return () => { live = false; clearInterval(t); };
+  }, [me?.userId, me?.pendingTeam]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chatter = me?.role === "chatter" || !!me?.pendingTeam; // a chatter, or someone waiting to be approved: inbox and team only
+  const allowed = (href: string) => {
+    if (!me || !chatter) return true;
+    if (me.pendingTeam) return href === "/inbox" || href === "/team";
+    const perms = TAB_PERMS[href];
+    return !perms || perms.some((p) => can(me, p));
+  };
+  const visibleTabs = TABS.filter((t) => allowed(t.href));
+  const needsKey = !!me && !me.connection && !chatter && pathname !== "/connection" && pathname !== "/team" && pathname !== "/settings";
+  // A chatter can open settings, the inbox/team (always visible to team members), and any tab their permissions allow.
+  const tab = Object.keys(TAB_PERMS).find((h) => pathname === h || pathname.startsWith(`${h}/`));
+  const lost = chatter && !/^\/(inbox|team|settings)(\/|$)/.test(pathname) && !(tab && allowed(tab));
 
   // Nothing works before a OFMAPI key is connected, so every other page sends the user to the connection page.
   useEffect(() => {
     if (needsKey) router.replace("/connection");
-  }, [needsKey, router]);
+    else if (lost) router.replace("/inbox");
+  }, [needsKey, lost, router]);
 
   if (loading || !me || needsKey) return <Loading full />;
 
@@ -29,13 +61,13 @@ export function Shell({ children }: { children: ReactNode }) {
       <header className="topbar">
         <span className="brand"><span className="logo" aria-hidden="true" />Fan Desk</span>
         <nav className="tabs" aria-label="Main">
-          {TABS.map((t) => {
+          {visibleTabs.map((t) => {
             const active = pathname === t.href || pathname.startsWith(`${t.href}/`);
-            const count = t.href === "/inbox" ? waiting : 0;
+            const count = t.href === "/inbox" ? waiting : t.href === "/team" ? alerts : 0;
             return (
               <Link key={t.href} href={t.href} className={`tab${active ? " active" : ""}`} aria-current={active ? "page" : undefined}>
                 {t.label}
-                {count > 0 && <span className="count" aria-label={`${count} waiting`}>{count}</span>}
+                {count > 0 && <span className="count" aria-label={t.href === "/team" ? `${count} alerts` : `${count} waiting`}>{count}</span>}
               </Link>
             );
           })}

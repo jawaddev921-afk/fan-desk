@@ -10,7 +10,7 @@ export default function ScriptsPage() {
     <div className="creator">
       <div className="row"><h2 className="grow">Scripts</h2><AccountSelect /></div>
       <FlashNote />
-      {account ? <ScriptsTab key={account.accountId} accountId={account.accountId} creator={account.settings.name} changed={() => {}} /> : <div className="empty">No account yet. Connect your OFMAPI key first.</div>}
+      {account ? <ScriptsTab key={account.accountId} accountId={account.accountId} creator={account.settings.name || account.displayName || account.username || ""} changed={() => {}} /> : <div className="empty">No account yet. Connect your OFMAPI key first.</div>}
     </div>
   );
 }

@@ -16,10 +16,42 @@ export type FanView = {
   avatar_url: string | null;
   /** When the fan subscribed and when spend/subscribe date were last read from the provider (set by the Creator rules). */
   subscribed_at?: number | null;
+  /** When the subscription ends (or ended), read with the fan roster. */
+  expires_at?: number | null;
+  /** Whether the fan has a chat (the inbox lists only those; the roster also has subscribers who never wrote). */
+  has_chat?: boolean;
   stats_at?: number | null;
+  stats_v?: number | null;
+  /** A nickname the team gave him. */
+  nickname?: string | null;
+  /** When the team asked to be reminded about this chat (ms), if it did. */
+  remind_at?: number | null;
+  /** The language he writes in, set by hand. */
+  language?: string | null;
+  /** The team member this chat is assigned to (null = unassigned). */
+  assigned_user_id?: number | null;
+  assigned_name?: string | null;
+  assigned_at?: number | null;
+  assigned_by_user_id?: number | null;
+  assigned_by_name?: string | null;
+  /** The text of the newest message in the chat (the list shows it as a preview). */
+  last_text?: string | null;
 };
+/** One thing known about a fan: a preference tag (no label) or a labelled note ("Pets: a dog called Moose"). */
+export type FactView = { id: number; kind: "preference" | "note"; label: string | null; text: string; source: "ai" | "manual"; created_at?: number };
+
+/** One payment of a fan from the account's ledger: a tip, a bought PPV (`message`), a post, a stream or a subscription payment. */
+export type PaymentView = { id: string; type: string; amount: number; status: string | null; created_at: number; description: string | null };
+
+/** A flow that ran (or runs) on a fan's chat: shown in the fan's panel. Nothing writes these yet; the flow runner will. */
+/** A flow of the creator (what starts it and whether it is switched on), shown in a fan's Flows tab. */
+export type FlowInfo = { id: number; title: string; status: "draft" | "active" | "stopped"; trigger: string };
+export type FlowRunView = { id: number; flow_name: string; status: "running" | "done" | "stopped"; step: string | null; started_at: number; finished_at: number | null };
+
+/** The inbox filters (SuperCreator's Filters panel): spend range, subscribed within N days, and hiding the chats Jazz is handling. */
+export type FanFilter = { q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number };
 /** A fan in a list, with how many AI drafts wait for a person. */
-export type FanRow = FanView & { pending: number };
+export type FanRow = FanView & { pending: number; /** His newest message is not answered yet (the last one in the chat is from him). */ unread: boolean };
 
 /** A photo, video, audio or gif in a message. `viewable` is false for paid (locked) media; `gone` means the sender removed it from the chat. The page asks our media route for the file by message and media id. */
 export type MediaView = { id: string; type: string; locked: boolean; price: number; viewable: boolean; gone?: boolean; width?: number | null; height?: number | null; duration?: number | null };
@@ -31,5 +63,13 @@ export type MessageView = {
   text: string;
   created_at: number;
   media: MediaView[];
+  /** Who sent this reply from Fan Desk (an owner or a chatter), when known. */
+  sentBy?: string | null;
+  /** A paid message: its price, and whether the fan opened (bought) it. */
+  price?: number | null;
+  opened?: boolean;
 };
 
+
+/** One line of the bell: a sale or tip, a new subscriber, or a chat a person took over (`line` says why). */
+export type NotificationView = { id: string; kind: "sale" | "tip" | "subscriber" | "escalation"; title: string; line: string; at: number; fanId: string; name: string };

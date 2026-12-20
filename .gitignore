@@ -22,3 +22,8 @@ CLAUDE.md
 docs/research/
 docs/adr/0004-*
 skills-lock.json
+
+# playwright browser tests
+test-results/
+playwright-report/
+.next-browser/

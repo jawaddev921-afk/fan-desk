@@ -10,11 +10,16 @@ export type OutboxItem = {
   source: string;
   status: string;
   of_message_id: string | null;
+  /** The user (owner or chatter) who approved or wrote it; null for old rows and for drafts nobody has approved. */
+  approved_by: number | null;
   error: string | null;
   attempts: number;
   next_attempt_at: number;
   created_at: number;
   updated_at: number;
+  /** A reply with attachments: vault media ids and the pay-per-view price. */
+  media: string[] | null;
+  price: number | null;
 };
 
 export async function createOutboxItem(
@@ -24,13 +29,15 @@ export async function createOutboxItem(
   source: "assistant" | "human",
   status: "draft" | "queued",
   error: string | null = null,
+  approvedBy: number | null = null,
+  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft" } = {},
 ): Promise<string> {
   const id = crypto.randomUUID(); // also the provider's Idempotency-Key
   const now = Date.now();
   await db.run(
-    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, accountId, fanId, text, source, status, error, now, now],
+    `INSERT INTO outbox (id, account_id, fan_id, text, source, status, error, approved_by, created_at, updated_at, media, price, next_attempt_at, decision)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
+    [id, accountId, fanId, text, source, status, error, approvedBy, now, now, extra.media?.length ? JSON.stringify(extra.media) : null, extra.price && extra.price > 0 ? extra.price : null, now + (extra.delayMs ?? 0), extra.decision ?? null],
   );
   return id;
 }
@@ -88,8 +95,8 @@ export async function deleteAccountAssistantData(accountId: string): Promise<voi
   await db.run("DELETE FROM usage WHERE account_id = ?", [accountId]);
 }
 
-export async function approveDraft(id: string, editedText: string | null): Promise<void> {
-  await db.run("UPDATE outbox SET status = 'queued', text = COALESCE(?, text), error = NULL, updated_at = ? WHERE id = ?", [editedText, Date.now(), id]);
+export async function approveDraft(id: string, editedText: string | null, approvedBy: number): Promise<void> {
+  await db.run("UPDATE outbox SET status = 'queued', text = COALESCE(?, text), error = NULL, approved_by = ?, updated_at = ? WHERE id = ?", [editedText, approvedBy, Date.now(), id]);
 }
 
 export async function rejectItem(id: string): Promise<void> {
@@ -155,6 +162,23 @@ export async function markSent(id: string, messageId: string | null): Promise<vo
   await db.run("UPDATE outbox SET status = 'sent', of_message_id = ?, error = NULL, updated_at = ? WHERE id = ?", [messageId, Date.now(), id]);
 }
 
+/** The guard stopped an unapproved send: it goes back to the drafts, with the reason, for a person to decide. */
+export async function markDraft(id: string, guard: string): Promise<void> {
+  await db.run("UPDATE outbox SET status = 'draft', decision = 'draft', guard = ?, error = ?, updated_at = ? WHERE id = ?", [guard, guard, Date.now(), id]);
+}
+
+/** Replies Jazz sent on its own (nobody approved them) since this time: the daily limit counts these. */
+export async function autoSentSince(accountId: string, since: number): Promise<number> {
+  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND source = 'assistant' AND approved_by IS NULL AND status = 'sent' AND updated_at > ?", [accountId, since]);
+  return row!.n;
+}
+
+/** Sends of this account that went wrong since this time (failed, unknown, or waiting for a retry): the circuit breaker counts these. */
+export async function recentSendTrouble(accountId: string, since: number): Promise<number> {
+  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND updated_at > ? AND (status IN ('failed', 'unknown') OR (status = 'queued' AND attempts > 0))", [accountId, since]);
+  return row!.n;
+}
+
 /** One more failed attempt: the item goes back to 'queued' to be tried again, or is marked failed after the 8th. */
 export async function markRetry(item: OutboxItem, error: string, retryAfterMs: number): Promise<void> {
   const now = Date.now();
@@ -168,3 +192,21 @@ export async function markRetry(item: OutboxItem, error: string, retryAfterMs: n
 export async function markStatus(id: string, status: "unknown" | "failed" | "rejected", error: string | null): Promise<void> {
   await db.run("UPDATE outbox SET status = ?, error = ?, updated_at = ? WHERE id = ?", [status, error, Date.now(), id]);
 }
+
+// ---- chats waiting for a person
+export type WaitingChat = { account_id: string; fan_id: string; owner_id: number; since: number; who: string; assigned_user_id: number | null };
+
+/**
+ * Chats whose newest message is the fan's and unanswered for at least `minWaitMs` (but not older than `maxAgeMs`), where a person has to answer:
+ * the fan is with a person, a draft waits for approval, or the account's AI is off.
+ */
+export const waitingChats = (now: number, minWaitMs: number, maxAgeMs: number) =>
+  db.all<WaitingChat>(
+    `SELECT f.account_id, f.fan_id, a.user_id AS owner_id, f.last_message_at AS since, f.assigned_user_id, COALESCE(NULLIF(f.nickname, ''), NULLIF(f.name, ''), f.username, f.fan_id) AS who
+     FROM fans f JOIN accounts a ON a.account_id = f.account_id
+     WHERE f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ?
+       AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'in'
+       AND (f.mode = 'human' OR a.ai_enabled = 0 OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status = 'draft'))
+     ORDER BY f.last_message_at LIMIT 500`,
+    [now - minWaitMs, now - maxAgeMs],
+  );

@@ -43,7 +43,7 @@ const PROD = process.argv.includes("--prod");
 if (PROD) execFileSync(process.execPath, [NEXT, "build"], { cwd: ROOT, env: { ...process.env, NEXT_DIST_DIR: ".next-e2e", NEXT_TELEMETRY_DISABLED: "1" }, stdio: "inherit" });
 const server = spawn(process.execPath, [NEXT, PROD ? "start" : "dev", ...(PROD ? [] : ["--webpack"]), "-p", String(PORT)], {
   cwd: ROOT,
-  env: { NEXT_TELEMETRY_DISABLED: "1", ...(PROD ? { NEXT_DIST_DIR: ".next-e2e", NODE_ENV: "production" as const } : {}),  ...process.env, APP_SECRET, PORT: String(PORT), DATABASE_URL: demoDb.url, DB_POOL_MAX: "1", OFMAPI_BASE_URL: ofmapi.base, RESEND_API_KEY: "", AI_PROVIDER: "ollama", OLLAMA_URL: process.env.DEMO_OLLAMA_URL ?? "http://localhost:3302", REPLY_DEBOUNCE_MS: "300", PUBLIC_URL: "https://demo.example.test" },
+  env: { NEXT_TELEMETRY_DISABLED: "1", ...(PROD ? { NEXT_DIST_DIR: ".next-e2e", NODE_ENV: "production" as const } : {}),  ...process.env, APP_SECRET, PORT: String(PORT), DATABASE_URL: demoDb.url, DB_POOL_MAX: "1", OFMAPI_BASE_URL: ofmapi.base, RESEND_API_KEY: "", REQUIRE_EMAIL_VERIFICATION: "false", AI_PROVIDER: "ollama", OLLAMA_URL: process.env.DEMO_OLLAMA_URL ?? "http://localhost:3302", REPLY_DEBOUNCE_MS: "300", PUBLIC_URL: "https://demo.example.test" },
   stdio: ["ignore", "inherit", "inherit"],
 });
 for (let i = 0; i < 150; i++) {

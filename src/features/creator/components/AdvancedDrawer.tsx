@@ -1,6 +1,7 @@
 "use client";
 import { useState, type ReactNode } from "react";
 import { Modal } from "@/components/common/Modal.tsx";
+import { Select } from "@/components/common/Select.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
 import { DAYS, type Advanced, type DayMode } from "../schema.ts";
@@ -59,7 +60,7 @@ export function AdvancedDrawer({ accountId, name, value, nicknames, changed, onC
         <Card><Head title="Send PPVs to Silent Fans" on={a.silentPpv.on} onChange={(on) => setA({ ...a, silentPpv: { ...a.silentPpv, on } })}>If a fan doesn&apos;t reply after a burst, {name} will automatically send a PPV. (This feature requires {name} to have both Bump Fans and AI Chatting enabled.)</Head>
           <Span label="Silent fans" lo={2} hi={30} step={1} min={a.silentPpv.min} max={a.silentPpv.max} disabled={!a.silentPpv.on} unit={(n) => `${n} min`} onChange={(min, max) => setA({ ...a, silentPpv: { ...a.silentPpv, min, max } })} />
           <div className="num-line"><Toggle label="Only send content with exclusivity up to" checked={a.silentPpv.limitOn} onChange={(limitOn) => setA({ ...a, silentPpv: { ...a.silentPpv, limitOn } })} /> <span className="muted">Only send content with exclusivity up to</span>
-            <select aria-label="Exclusivity" value={a.silentPpv.exclusivity} disabled={!a.silentPpv.on || !a.silentPpv.limitOn} onChange={(e) => setA({ ...a, silentPpv: { ...a.silentPpv, exclusivity: Number(e.target.value) } })}>{[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}</select></div></Card>
+            <Select ariaLabel="Exclusivity" value={String(a.silentPpv.exclusivity)} disabled={!a.silentPpv.on || !a.silentPpv.limitOn} options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => setA({ ...a, silentPpv: { ...a.silentPpv, exclusivity: Number(v) } })} /></div></Card>
       </>}>
         <p className="muted">{name}&apos;s follow-up nudges, like re-engaging fans who didn&apos;t reply to a message, or reminding fans who didn&apos;t buy after a PPV offer.</p>
       </Row>

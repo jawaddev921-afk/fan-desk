@@ -47,7 +47,7 @@ npm run build && npm start  # the same app as it ships (production)
 ```
 
 - **Back up `APP_SECRET`.** Without it, saved keys cannot be decrypted.
-- Set `ANTHROPIC_API_KEY` for Claude (default model `claude-sonnet-5-5`), or `AI_PROVIDER=ollama` for free local tests.
+- Drafts are written with the user's own Venice key (Jazz tab). For free local tests set `AI_PROVIDER=ollama`.
 - Webhooks need a public **HTTPS** address: set `PUBLIC_URL` (for local tests: `cloudflared tunnel --url http://localhost:3000`),
   then press *Register webhook* on the Connection page. Webhooks need a Fans API plan that includes them (Basic+).
   The endpoint is `{PUBLIC_URL}/api/webhooks/fansapi/<token>`.
@@ -72,6 +72,6 @@ npm run check    # typecheck + architecture boundaries (docs/adr/0001, docs/adr/
 ## Limits (v1)
 
 - Postgres via `DATABASE_URL` (`npm run db:dev` locally). The worker loop and the in-memory rate limiter still assume one server process until ADR-0004 M2.
-- AI cost is paid by whoever runs this server (Anthropic key in `.env`). Per-account usage is shown in Assistant settings.
+- AI cost is paid by whoever owns the Venice key a user adds in the Jazz tab. Per-account usage is shown in Assistant settings.
 - Not built yet: team members/roles per account, PPV catalog selling, mass messages, billing for your own customers.
 - Check OnlyFans' current terms on AI and automation before using auto mode; the risk sits with the creator's account.

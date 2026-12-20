@@ -3,10 +3,10 @@ import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { useState, type FormEvent } from "react";
 import { AI_NAME } from "@/config/ai.ts";
 import { BulbIcon } from "@/components/common/icons.tsx";
-import { Select } from "@/components/common/Select.tsx";
+import { Loading } from "@/components/common/Loading.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
-import { TRAIN, TRAIN_TOTAL, trainDone, type Turn } from "../schema.ts";
+import type { Turn } from "../schema.ts";
 import { useItems } from "./useItems.tsx";
 
 const GOAL = 20; // "reply to at least 20 chats" is the advice in the tip
@@ -15,30 +15,33 @@ type Row = { key: string; title: string; turns: Turn[]; itemId?: number };
 type Group = { id: string; title: string; rows: Row[] };
 
 export function TrainPanel({ accountId, train, onTrain, changed }: { accountId: string; train: Record<string, string>; onTrain: (t: Record<string, string>) => void; changed: () => void }) {
-  const { call, run, me } = useSession();
+  const { call, run } = useSession();
   const { confirm } = useDialogs();
   const { items, save, remove } = useItems(accountId, "sample", changed);
-  const [open, setOpen] = useState<string>(TRAIN[0]!.id);
-  const [picked, setPicked] = useState(`${TRAIN[0]!.id}/${TRAIN[0]!.samples[0]!.key}`);
+  const [open, setOpen] = useState(""); // the id of the open folder; every folder starts collapsed
+  const [picked, setPicked] = useState<string | null>(null);
+  const [folderName, setFolderName] = useState("");
+  const [naming, setNaming] = useState(false); // the "+ New folder" box in the folders card is open
   const [editing, setEditing] = useState<string | null>(null);
-  const [adding, setAdding] = useState<{ category: string; title: string; fan: string } | null>(null);
-  const [importFrom, setImportFrom] = useState<string | null>(null);
+  const [adding, setAdding] = useState<{ category: string; title: string; fan: string; fresh?: boolean } | null>(null); // fresh: the folder name is being typed (a new folder)
   const base = `/api/accounts/${enc(accountId)}/creator`;
-  const others = (me?.accounts ?? []).filter((a) => a.accountId !== accountId);
+  if (!items) return <Loading label="Loading your folders" />; // until the samples arrive there is nothing to say yet: not even "create your first folder"
 
-  // built-in samples, then the custom ones, grouped by category (a custom category name creates a new group)
-  const groups: Group[] = TRAIN.map((c) => ({ id: c.id, title: c.title, rows: c.samples.map((s) => ({ key: `${c.id}/${s.key}`, title: s.title, turns: s.turns })) }));
+  // The folders are the categories of the samples the user added: there are no built-in folders, and a folder exists once it holds a sample.
+  const groups: Group[] = [];
   for (const it of items ?? []) {
     const name = it.data.category.trim();
     const g = groups.find((x) => x.title.toLowerCase() === name.toLowerCase()) ?? (groups.push({ id: `c-${name.toLowerCase()}`, title: name, rows: [] }), groups[groups.length - 1]!);
     g.rows.push({ key: `custom/${it.id}`, title: it.data.title, turns: it.data.fan.map((text) => ({ from: "fan" as const, text })), itemId: it.id });
   }
-  const current = groups.flatMap((g) => g.rows).find((r) => r.key === picked) ?? groups[0]!.rows[0]!;
-  const total = TRAIN_TOTAL + (items?.length ?? 0);
-  const done = trainDone(train);
-  const answer = train[current.key] ?? "";
+  const rows = groups.flatMap((g) => g.rows);
+  const current = rows.find((r) => r.key === picked) ?? rows[0];
+  const total = rows.length;
+  const done = rows.filter((r) => train[r.key]?.trim()).length;
+  const answer = current ? train[current.key] ?? "" : "";
 
   const save1 = () => run(async () => {
+    if (!current) return;
     const response = (editing ?? "").trim();
     await call("PUT", `${base}/train`, { key: current.key, response });
     const next = { ...train };
@@ -47,17 +50,22 @@ export function TrainPanel({ accountId, train, onTrain, changed }: { accountId: 
     onTrain(next);
     setEditing(null);
   });
+  /** A folder exists once it holds a sample: naming one opens the form for its first sample. */
+  const startFolder = (e: FormEvent) => {
+    e.preventDefault();
+    const name = folderName.trim();
+    if (!name) return;
+    setAdding({ category: name, title: "", fan: "", fresh: true });
+    setFolderName("");
+    setNaming(false);
+  };
   const addSample = (e: FormEvent) => {
     e.preventDefault();
-    if (!adding) return;
+    if (!adding || !adding.category.trim()) return; // a folder must be picked or named
     const fan = adding.fan.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     void save(null, true, { category: adding.category, title: adding.title, fan }).then(() => setAdding(null));
   };
-  const importTrain = () => run(async () => {
-    await call("POST", `${base}/copy`, { fromAccountId: importFrom, what: "train" });
-    onTrain((await call<{ train: Record<string, string> }>("GET", base)).train);
-    setImportFrom(null);
-  });
+
 
   return (
     <div className="train">
@@ -65,21 +73,20 @@ export function TrainPanel({ accountId, train, onTrain, changed }: { accountId: 
       <div className="train-progress">
         <progress value={done} max={total} aria-label="Answered samples" />
         <span className={done >= GOAL ? "ok-text" : "muted"}>{done}/{total} chat samples{done >= GOAL ? " · Goal achieved!" : ""}</span>
-        <button type="button" disabled={!others.length} title={others.length ? undefined : "Connect another creator account to import from it"} onClick={() => setImportFrom(importFrom === null ? others[0]!.accountId : null)}>Import responses from other creator</button>
-        <button type="button" className="primary" onClick={() => setAdding({ category: groups[0]!.title, title: "", fan: "" })}>Add sample</button>
+        <button type="button" className="primary" disabled={!groups.length} onClick={() => setAdding({ category: groups[0]!.title, title: "", fan: "" })}>Add sample</button>
       </div>
-      {importFrom !== null && (
-        <div className="card copy-row">
-          <span className="muted">Copy the answers to the built-in samples from</span>
-          <Select ariaLabel="Import answers from" value={importFrom} onChange={setImportFrom} options={others.map((a) => ({ value: a.accountId, label: a.settings.name }))} />
-          <button type="button" className="primary" onClick={() => void importTrain()}>Import</button>
-          <button type="button" onClick={() => setImportFrom(null)}>Cancel</button>
-        </div>
-      )}
+
       {adding && (
         <form className="card" onSubmit={addSample}>
           <div className="two">
-            <div><label htmlFor="ts-cat">Category (pick one or type a new name)</label><input id="ts-cat" list="ts-cats" value={adding.category} onChange={(e) => setAdding({ ...adding, category: e.target.value })} /><datalist id="ts-cats">{groups.map((g) => <option key={g.id} value={g.title} />)}</datalist></div>
+            <div>
+              <span className="teach-label" id="ts-cat-label">Folder</span>
+              <div className="folder-pick" role="group" aria-labelledby="ts-cat-label">
+                {groups.map((g) => <button type="button" key={g.id} aria-pressed={!adding.fresh && adding.category === g.title} onClick={() => setAdding({ ...adding, category: g.title, fresh: false })}>{g.title}</button>)}
+                <button type="button" className="new" aria-pressed={!!adding.fresh} onClick={() => setAdding({ ...adding, category: adding.fresh ? adding.category : "", fresh: true })}>+ New folder</button>
+              </div>
+              {adding.fresh && <input aria-label="New folder name" required autoFocus maxLength={60} placeholder="New folder name" value={adding.category} onChange={(e) => setAdding({ ...adding, category: e.target.value })} />}
+            </div>
             <div><label htmlFor="ts-title">Title</label><input id="ts-title" value={adding.title} onChange={(e) => setAdding({ ...adding, title: e.target.value })} /></div>
           </div>
           <label htmlFor="ts-fan">What the fan says (one message per line)</label>
@@ -87,9 +94,26 @@ export function TrainPanel({ accountId, train, onTrain, changed }: { accountId: 
           <div className="savebar"><button className="primary" type="submit">Add sample</button><button type="button" onClick={() => setAdding(null)}>Cancel</button></div>
         </form>
       )}
+      {!groups.length && !adding && (
+        <form className="card train-empty" onSubmit={startFolder}>
+          <h3 className="first">Create your first folder</h3>
+          <p className="muted">A folder groups the chats you teach {AI_NAME} (for example &quot;Rapport&quot; or &quot;Selling&quot;). Name it, then add the first chat and your answer. Next time a fan says something similar, {AI_NAME} answers like you did.</p>
+          <div className="row"><input aria-label="Folder name" placeholder="Folder name" maxLength={60} value={folderName} onChange={(e) => setFolderName(e.target.value)} /><button className="primary" type="submit" disabled={!folderName.trim()}>Create folder</button></div>
+        </form>
+      )}
+      {groups.length > 0 && current && (
       <div className="train-grid">
         <div className="card train-list">
-          <h3 className="first">Chats</h3>
+          <div className="row folders-head">
+            <h3 className="first grow">Folders</h3>
+            <button type="button" className="folder-add" aria-expanded={naming} onClick={() => setNaming(!naming)}>+ New folder</button>
+          </div>
+          {naming && (
+            <form className="row" onSubmit={startFolder}>
+              <input aria-label="Folder name" autoFocus maxLength={60} placeholder="Folder name" value={folderName} onChange={(e) => setFolderName(e.target.value)} />
+              <button className="primary" type="submit" disabled={!folderName.trim()}>Create</button>
+            </form>
+          )}
           {groups.map((g) => {
             const n = g.rows.filter((r) => train[r.key]?.trim()).length;
             return (
@@ -129,6 +153,7 @@ export function TrainPanel({ accountId, train, onTrain, changed }: { accountId: 
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

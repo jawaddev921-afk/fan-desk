@@ -254,7 +254,7 @@ export const bioPercent = (values: BioValues) => Math.round((100 * REQUIRED.filt
 
 // ---- items (products, bump messages, scripts, live updates)
 export const BUMP_TRIGGERS = ["Online", "Tipped", "Engaged with a post"] as const;
-export const SCRIPT_TRIGGERS = ["New subscriber", "First message from a fan", "Fan tips", "Fan buys", "Keyword in a message"] as const;
+const SCRIPT_TRIGGERS = ["New subscriber", "First message from a fan", "Fan tips", "Fan buys", "Keyword in a message"] as const;
 export const MAX_LIVE_UPDATES = 7;
 // Ready-made bump messages to start from (written for this app; edit them to sound like the creator).
 export const BUMP_TEMPLATES = ["hey you.. how are you?", "what are you up to right now?", "{name}, I was just thinking about you", "are you still up? keep me company", "guess what I'm doing right now", "missed you today, where have you been?", "{name} I have something to show you", "don't keep me waiting...", "how's your day going?", "want a little sneak peek?"] as const;
@@ -263,11 +263,11 @@ export const BUMP_TEMPLATES = ["hey you.. how are you?", "what are you up to rig
 // The built-in samples are neutral. Anything more specific is added by the creator or her team as a custom sample (Train > Add sample).
 export type Turn = { from: "fan" | "creator"; text: string };
 type Sample = { key: string; title: string; turns: Turn[] };
-export type TrainCategory = { id: string; title: string; samples: Sample[] };
+type TrainCategory = { id: string; title: string; samples: Sample[] };
 const fan = (text: string): Turn => ({ from: "fan", text });
 const her = (text: string): Turn => ({ from: "creator", text });
 const sample = (key: string, title: string, ...turns: Turn[]): Sample => ({ key, title: title.replace(/\b[a-z]/g, (c) => c.toUpperCase()), turns }); // Title Case, as in the list we copy
-export const TRAIN: readonly TrainCategory[] = [
+const TRAIN: readonly TrainCategory[] = [
   {
     id: "rapport",
     title: "Rapport",
@@ -344,9 +344,7 @@ export const TRAIN: readonly TrainCategory[] = [
     ],
   },
 ];
-/** The built-in samples; custom ones are counted from the account's items. */
-export const TRAIN_TOTAL = TRAIN.reduce((n, c) => n + c.samples.length, 0);
-export const trainDone = (train: Record<string, string>) => Object.values(train).filter((v) => v.trim()).length;
+/** Is this answer key one of the built-in samples? They are no longer shown, but their old answers still feed the writer. */
 export const isBuiltInSample = (key: string) => TRAIN.some((c) => c.samples.some((s) => `${c.id}/${s.key}` === key));
 
 // ---- targeting: which fans the writer may handle ("Choose who messages" for chats, "Exclude fans from Bump" for bumps)
@@ -545,6 +543,7 @@ export const FAN_FIELDS = [
   { key: "lastMessage", label: "Days Since Last Message", kind: "number", tip: "Days since the fan or the creator last wrote." },
   { key: "subscribed", label: "Days Since Subscribed", kind: "number", tip: "Days since the fan subscribed (known after their spend has been looked up)." },
   { key: "jazz", label: `${AI_NAME} Status`, kind: "select", options: [["assistant", `${AI_NAME} is writing drafts`], ["human", "A person has the chat"]], tip: "Who is handling the chat right now." },
+  { key: "expired", label: "Subscription", kind: "select", options: [["no", "Active"], ["yes", "Expired"]], tip: "Whether the fan's subscription has ended (known once the fan roster has been read)." },
   { key: "escalation", label: "Escalation", kind: "select", options: [["yes", "Handed to a person"], ["no", "Not handed over"]], tip: "Whether the chat was handed to a person (needs_human, a tip, a big spender...)." },
 ] as const;
 type FanField = (typeof FAN_FIELDS)[number]["key"];
@@ -585,7 +584,7 @@ const SLIDER_SENTENCE: Record<string, (v: string) => string> = {
   capitalization: (v) => (v === "Lowercase" ? "Capitalization: write everything in lowercase letters, even names and the word i." : v === "Proper" ? "Capitalization: normal capitalization." : "Capitalization: capitalise only names; keep everything else lowercase."),
 };
 /** The personal facts the writer may use, as "Question: answer" lines (only what was answered). */
-const FACT_KEYS = ["name", "nicknames", "gender", "birth_date", "relationship", "orientation", "country", "city", "traveling", "grew_up", "work", "prev_jobs", "languages", "education", "children", "pets", "siblings", "religion", "ideology", "online_persona", "other_info", "dreams", "hobbies", "workout", "typical_day", "morning", "night", "weekends", "fav_food", "fav_drink", "fav_color", "fav_music", "fav_books", "fav_movies", "drinking", "smoking", "funny_story", "facts", "sports", "body_type", "ethnicity", "hair", "eyes", "height", "weight", "tattoos", "piercings", "niche", "content_offered", "why_started", "attracted_to", "like_in_them", "turns_on", "open_relationships", "social_platforms", "handles"];
+const FACT_KEYS = ["name", "nicknames", "gender", "birth_date", "relationship", "orientation", "country", "city", "traveling", "grew_up", "work", "prev_jobs", "languages", "education", "children", "pets", "siblings", "religion", "ideology", "online_persona", "other_info", "dreams", "hobbies", "workout", "typical_day", "morning", "night", "weekends", "fav_food", "fav_drink", "fav_color", "fav_music", "fav_books", "fav_movies", "drinking", "smoking", "funny_story", "facts", "sports", "body_type", "ethnicity", "hair", "eyes", "height", "weight", "tattoos", "piercings", "niche", "content_offered", "why_started", "attracted_to", "like_in_them", "turns_on", "open_relationships", "social_platforms", "handles", "language_notes", "cup_size", "dick_size", "fetishes", "naughty", "love_topics"];
 /** What a fan's words ask for, as Bio fact keys: "how old" asks for the birth date, "where are you from" for the country and city, and so on. */
 const FACT_STOP = new Set(["what", "have", "does", "your", "with", "from", "that", "this", "there", "where", "when", "which", "would", "could", "about", "right", "many", "currently"]);
 const FACT_ASKS: [RegExp, string[]][] = [
@@ -596,14 +595,21 @@ const FACT_ASKS: [RegExp, string[]][] = [
   [/\b(kids?|children|baby|mom|mother)\b/i, ["children"]],
   [/\b(boyfriend|girlfriend|husband|wife|married|single|relationship|dating|partner|taken)\b/i, ["relationship", "open_relationships", "orientation"]],
   [/\b(brothers?|sisters?|siblings?|family)\b/i, ["siblings"]],
-  [/\b(languages?|speak|spanish|english|french)\b/i, ["languages"]],
+  [/\b(languages?|speak|spanish|english|french)\b/i, ["languages", "language_notes"]],
   [/\b(hobby|hobbies|free time|fun|weekend|weekends|gym|workout|sport|sports)\b/i, ["hobbies", "workout", "weekends", "sports", "typical_day"]],
   [/\b(eat|food|favorite food|cook|drink|coffee|wine)\b/i, ["fav_food", "fav_drink", "drinking"]],
-  [/\b(music|song|singer|movie|film|show|book|read)\b/i, ["fav_music", "fav_movies", "fav_books"]],
+  [/\b(music|song|singer|movie|film|tv show|series|book|read)\b/i, ["fav_music", "fav_movies", "fav_books"]],
   [/\b(tall|height|weigh|weight|body|hair|eyes|tattoos?|piercings?|ethnic|look)\b/i, ["height", "weight", "body_type", "hair", "eyes", "tattoos", "piercings", "ethnicity"]],
   [/\b(smoke|smoking|drinks?|drinking)\b/i, ["smoking", "drinking"]],
   [/\b(name|called|nickname|call you)\b/i, ["name", "nicknames"]],
   [/\b(relig\w*|god|church|pray|prayer|faith|christian|muslim|atheist|belie\w*|politic\w*|vote|voting)\b/i, ["religion", "ideology"]],
+  [/\b(topics?|subjects?|talk(ing)? about|know a lot|good at|passions?|interests?)\b/i, ["love_topics", "hobbies", "facts"]],
+  [/\b(dreams?|goals?|ambitions?|future)\b/i, ["dreams"]],
+  [/\b(fav\w*|favou?rite) colou?r\b|\bwhat('s| is| are)? (ur|your) colou?r\b/i, ["fav_color"]],
+  [/\b(funny story|embarrassing|crazy story)\b/i, ["funny_story"]],
+  [/\b(turn(s|ed)?[- ]?(you )?on|turn[- ]?ons?|attracted to|what do you like in (a )?(guy|man|men|girl|woman|person))\b/i, ["turns_on", "attracted_to", "like_in_them"]],
+  [/\b(cup|bra) ?size\b|\bwhat cup\b|\b(boob|breast|tit)s? size\b|\bhow big (are|is)\b/i, ["cup_size", "body_type"]],
+  [/\b(naughtiest|dirtiest|craziest|wildest) (thing|experience|story|time)|\bnaughty (experiences?|stories|story)\b|\b(your|ur) (kinks?|fetish\w*)\b|\bwhat('s| are| is)? (your|ur) (kinks?|fetish\w*)\b/i, ["naughty", "fetishes"]],
   [/\b(morning|night|day|routine)\b/i, ["morning", "night", "typical_day"]],
   [/\b(why|start|started|onlyfans|content)\b/i, ["why_started", "content_offered", "niche"]],
 ];
@@ -612,6 +618,8 @@ export const asksAboutHer = (text: string) => FACT_ASKS.slice(0, -2).some(([re])
 const list = (items: string[]) => items.map((x) => `- ${x}`).join("\n");
 
 export function buildWriterContext(i: { bio: BioValues; train: Record<string, string>; customSamples: { id: number; title: string; fan: string[] }[]; updates: string[]; products: { name: string; price: number; description: string; tags: string[]; progression: number }[]; scripts?: { name: string; trigger: string; steps: string[] }[]; maxExamples?: number; maxChars?: number; focus?: string; typicalWords?: number }): string {
+  const maxChars = i.maxChars ?? 24000;
+  const big = maxChars > 12000; // a large model reads the whole profile; a small one (local, or the free demo) gets a shorter one
   const b = i.bio;
   const out: string[] = [];
   if (i.updates.length) out.push("What she is doing / what is going on right now (use this when asked about her plans, weekend or news):\n" + list(i.updates));
@@ -642,7 +650,7 @@ export function buildWriterContext(i: { bio: BioValues; train: Record<string, st
     const asked = words(i.focus ?? "");
     const wants = (x: { k: string; v: string }) => {
       let n = 0;
-      for (const [re, keys] of FACT_ASKS) if (re.test(i.focus ?? "") && keys.includes(x.k)) n += 5;
+      for (const [re, keys] of FACT_ASKS) if (re.test(i.focus ?? "") && keys.includes(x.k)) n += keys[0] === x.k ? 8 : 5; // the field a pattern is really about (its first key) beats the others it also lists
       for (const w of words(`${FIELD_LABEL.get(x.k) ?? x.k} ${x.v}`)) if (w.length >= 4 && !FACT_STOP.has(w) && asked.has(w)) n++;
       return n;
     };
@@ -650,11 +658,11 @@ export function buildWriterContext(i: { bio: BioValues; train: Record<string, st
     for (const x of factRows) if (x.k === "birth_date") { const a = ageOf(x.v); if (a !== null) x.v = `${x.v} (she is ${a} years old)`; }
     const ranked = factRows.map((x, idx) => ({ x, idx, n: wants(x) })).sort((a, c) => c.n - a.n || a.idx - c.idx);
     // a budget for the facts, so the products, scripts and examples after them still fit on a small model (the most relevant facts are kept)
-    const budget = Math.floor((i.maxChars ?? 14000) * 0.4);
+    const budget = Math.floor(maxChars * 0.4);
     let used = 0;
     const lines: string[] = [];
-    for (const { x } of ranked) { const line = `${FIELD_LABEL.get(x.k) ?? x.k}: ${x.v.slice(0, 160)}`; if (used + line.length > budget && lines.length) break; lines.push(line); used += line.length + 3; }
-    out.push("About her (use these facts, never invent others; the first ones answer what the fan just asked):\n" + list(lines));
+    for (const { x } of ranked) { const line = `[${x.k}] ${FIELD_LABEL.get(x.k) ?? x.k}: ${x.v.slice(0, 400)}`; /* the key lets the writer say which line it answered from */ if (used + line.length > budget && lines.length) break; lines.push(line); used += line.length + 3; }
+    out.push("About her (use these facts, never invent others; the first ones answer what the fan just asked; the word in [brackets] is the line's key):\n" + list(lines));
   }
 
   const offered = Array.isArray(b.services) ? b.services : [];
@@ -664,21 +672,21 @@ export function buildWriterContext(i: { bio: BioValues; train: Record<string, st
 
   if (i.products.length) {
     const sorted = [...i.products].sort((x, y) => x.progression - y.progression);
-    out.push("Products she sells RIGHT NOW (these are always for sale, whatever the services lists say). When a fan asks what she has, or asks for something that matches one, name the product and give its exact price, say it is a pay-to-unlock message, and ask if they want it. Offer lower progression numbers first. Quote only these prices:\n" + list(mostRelevant(sorted.map((p) => ({ ...p, fan: [p.name, p.tags.join(" "), p.description] })), i.focus, 6).map((p) => `${p.name}: $${p.price}${p.description ? `. ${p.description.slice(0, 120)}` : ""}${p.tags.length ? ` (topics: ${p.tags.slice(0, 4).join(", ")})` : ""}`)));
+    out.push("Products she sells RIGHT NOW (these are always for sale, whatever the services lists say). When a fan asks what she has, or asks for something that matches one, name the product and give its exact price, say it is a pay-to-unlock message, and ask if they want it. Offer lower progression numbers first. Quote only these prices:\n" + list(mostRelevant(sorted.map((p) => ({ ...p, fan: [p.name, p.tags.join(" "), p.description] })), i.focus, big ? 12 : 6).map((p) => `${p.name}: $${p.price}${p.description ? `. ${p.description.slice(0, 120)}` : ""}${p.tags.length ? ` (topics: ${p.tags.slice(0, 4).join(", ")})` : ""}`)));
   }
 
   if (i.scripts?.length) {
-    const fitting = mostRelevant(i.scripts.map((x) => ({ ...x, fan: [x.trigger, x.name] })), i.focus, 2);
+    const fitting = mostRelevant(i.scripts.map((x) => ({ ...x, fan: [x.trigger, x.name] })), i.focus, big ? 4 : 2);
     out.push("Scripts she uses (when the chat matches a script's trigger, follow its steps in order, in her voice, one step at a time):\n" + list(fitting.map((x) => `${x.name} - starts when: ${x.trigger}. Steps: ${x.steps.map((st, n) => `${n + 1}) ${st}`).join(" ")}`)));
   }
 
 
   const examples = trainExamples(i.train, i.customSamples);
   if (i.typicalWords) out.push(`How long her real texts are: about ${i.typicalWords} words each, one or two short lines. Write the same length, never more than twice that.`);
-  const shown = mostRelevant(examples, i.focus, i.maxExamples ?? 12);
+  const shown = mostRelevant(examples, i.focus, i.maxExamples ?? (big ? 40 : 12));
   if (shown.length) out.push("Examples of how she really replies (match this voice and length; do NOT copy her sentences, greetings or openers word for word):\n" + shown.map((e) => `Fan: ${e.fan.join(" / ")}\nHer: ${e.her}`).join("\n\n"));
   if (shown.length < 3) out.push("She has not written her own examples yet. This is the TEXTING STYLE to copy (casual, flirty, short, curious about the fan; never like customer support). Use her persona, nicknames and facts instead of these exact words:\n" + GENERIC_VOICE.map((e) => `Fan: ${e.fan}\nHer: ${e.her}`).join("\n\n"));
-  return out.join("\n\n").slice(0, i.maxChars ?? 14000);
+  return out.join("\n\n").slice(0, maxChars);
 }
 
 /** Her answers in Train, each with the fan messages it answers. */
@@ -735,6 +743,8 @@ export function fanTurnsSince(messages: readonly { source: string; created_at: n
 }
 
 /** Fixes a reply in code where a small model is unreliable: the fan's @username is never used as a name, and "Lowercase" capitalization is applied as chosen. */
+/** A fan asking her to tell a story or give details: such an answer is longer than a usual text, so the length cap is doubled (it would otherwise cut the story down to its first sentence). */
+export const asksForStory = (text: string) => /\b(tell me|tell us|story|stories|experience|experiences|details|explain|describe|what happened|how did|go on)\b/i.test(text);
 export function polishReply(reply: string, o: { username?: string | null; lowercase: boolean; emojis?: string[]; maxWords?: number }): string {
   // The notes we add to her earlier texts for the writer ((a bump message), (locked PPV $9 with 2 media)) are never part of what the fan reads: a model that copies one has it removed.
   reply = reply.replace(/\s*\((?:an? (?:bump|mass|script)[^)]*|locked PPV[^)]*|\d+ media[^)]*|a script step[^)]*)\)/gi, "");
@@ -747,6 +757,11 @@ export function polishReply(reply: string, o: { username?: string | null; lowerc
     const parts = t.match(/[^.!?\n]+[.!?]*\s*/g) ?? [t];
     let kept = "";
     for (const s of parts) { if (kept && (kept + s).trim().split(/\s+/).length > o.maxWords) break; kept += s; }
+    // a one- or two-word first sentence ("honestly?") would be all that is left: keep the next sentence whole too, if the two are not twice the limit; else cut at the limit
+    if (kept.trim().split(/\s+/).length < 4) {
+      const two = (parts[0]! + (parts[1] ?? "")).trim(); // the first sentence and the one after it
+      kept = two.split(/\s+/).length <= o.maxWords * 2 ? two : t.split(/\s+/).slice(0, o.maxWords).join(" ").replace(/[,;:\s]+$/, "");
+    }
     t = kept.trim();
   }
   if (o.emojis?.length && t) {

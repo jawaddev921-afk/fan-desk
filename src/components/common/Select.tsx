@@ -5,9 +5,10 @@ import { CheckIcon, ChevronDownIcon } from "./icons.tsx";
 export type Option = { value: string; label: string; hint?: string; badge?: string; icon?: string; meta?: string };
 
 /** A dropdown we draw ourselves: the browser's own list cannot be styled. Keys: arrows, Home/End, Enter or Space, Esc. */
-export function Select({ id, value, options, onChange, ariaLabel, placeholder = "Choose…" }: { id?: string; value: string; options: Option[]; onChange: (value: string) => void; ariaLabel?: string; placeholder?: string }) {
+export function Select({ id, value, options, onChange, ariaLabel, placeholder = "Choose…", disabled }: { id?: string; value: string; options: Option[]; onChange: (value: string) => void; ariaLabel?: string; placeholder?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [place, setPlace] = useState({ up: false, end: false }); // opens upward / from the right edge when the room below / to the right (in the modal or the page) is too small, so the list never makes the modal scroll sideways
   const root = useRef<HTMLDivElement>(null);
   const typed = useRef({ text: "", at: 0 });
   const list = useId();
@@ -21,7 +22,18 @@ export function Select({ id, value, options, onChange, ariaLabel, placeholder = 
   }, [open]);
   useEffect(() => { if (open) document.getElementById(`${list}-${active}`)?.scrollIntoView({ block: "nearest" }); }, [open, active, list]);
 
-  const show = () => { setActive(Math.max(selected, 0)); setOpen(true); };
+  const show = () => {
+    const box = root.current!.getBoundingClientRect();
+    let top = 0, bottom = window.innerHeight, left = 0, right = window.innerWidth;
+    for (let e = root.current!.parentElement; e; e = e.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(e).overflowY)) { const r = e.getBoundingClientRect(); top = r.top; bottom = r.bottom; left = r.left; right = r.right; break; }
+    }
+    const below = bottom - box.bottom, above = box.top - top;
+    const wide = Math.min(420, window.innerWidth * 0.9);
+    setPlace({ up: below < Math.min(300, options.length * 44 + 20) && above > below, end: right - box.left < wide && box.right - left > right - box.left });
+    setActive(Math.max(selected, 0));
+    setOpen(true);
+  };
   const pick = (i: number) => { onChange(options[i]!.value); setOpen(false); };
   const onKey = (e: KeyboardEvent) => {
     const last = options.length - 1;
@@ -41,12 +53,12 @@ export function Select({ id, value, options, onChange, ariaLabel, placeholder = 
 
   return (
     <div className="dd" ref={root}>
-      <button type="button" id={id} className="dd-btn" role="combobox" aria-expanded={open} aria-haspopup="listbox" aria-controls={list} aria-label={ariaLabel} aria-activedescendant={open ? `${list}-${active}` : undefined} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKey}>
+      <button type="button" id={id} className="dd-btn" disabled={disabled} role="combobox" aria-expanded={open} aria-haspopup="listbox" aria-controls={list} aria-label={ariaLabel} aria-activedescendant={open ? `${list}-${active}` : undefined} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKey}>
         <span className={selected < 0 ? "dd-ph" : "dd-val"}>{selected >= 0 && options[selected]!.icon && <i className="dd-icon">{options[selected]!.icon}</i>}{selected < 0 ? placeholder : options[selected]!.label}</span>
         <ChevronDownIcon />
       </button>
       {open && (
-        <ul id={list} role="listbox" className="dd-list" aria-label={ariaLabel}>
+        <ul id={list} role="listbox" className={"dd-list" + (place.up ? " up" : "") + (place.end ? " end" : "")} aria-label={ariaLabel}>
           {options.map((o, i) => (
             <li key={o.value} id={`${list}-${i}`} role="option" aria-selected={i === selected} data-active={i === active} onPointerEnter={() => setActive(i)} onClick={() => pick(i)}>
               <span className="dd-text"><span>{o.icon && <i className="dd-icon">{o.icon}</i>}{o.label}{o.badge && <em className="beta">{o.badge}</em>}</span>{o.hint && <small>{o.hint}</small>}</span>

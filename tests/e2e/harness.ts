@@ -94,7 +94,8 @@ export async function startApp(): Promise<{ stop(): Promise<void>; log(): string
     PUBLIC_URL: "https://desk.example.test",
     ALLOW_SIGNUP: "true",
     TRUST_PROXY: "false",
-    ANTHROPIC_API_KEY: "",
+    RESEND_API_KEY: "", // the developer's real mail key (from .env) must never be used: sign-up creates the account at once here
+    REQUIRE_EMAIL_VERIFICATION: "false",
   };
   console.log("building the app (next build)...");
   try {

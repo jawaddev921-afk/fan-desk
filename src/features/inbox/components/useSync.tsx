@@ -23,7 +23,7 @@ export function SyncStateProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * "Load chats" / "Sync": start the import of the last 90 days from OFMAPI. Nothing is sent. The work runs in the background (the
+ * "Load chats" / "Sync": start the import of every chat and all its messages from OFMAPI. Nothing is sent. The work runs in the background (the
  * inbox shows its progress); this only asks for it to start, so `busy` is short.
  */
 export function useSync() {

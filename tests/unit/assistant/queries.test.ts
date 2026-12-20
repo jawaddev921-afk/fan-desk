@@ -45,11 +45,11 @@ test("an outbox item fails for good after the 8th failed attempt, not before", a
 
 test("approving a draft queues it, and an edited text replaces the old one", async () => {
   const id = await q.createOutboxItem(A, "21", "draft text", "assistant", "draft");
-  await q.approveDraft(id, "edited text");
+  await q.approveDraft(id, "edited text", 1);
   const item = (await q.getOutboxItem(id))!;
   assert.deepEqual([item.status, item.text], ["queued", "edited text"]);
   const id2 = await q.createOutboxItem(A, "21", "keep me", "assistant", "draft");
-  await q.approveDraft(id2, null);
+  await q.approveDraft(id2, null, 1);
   assert.equal((await q.getOutboxItem(id2))?.text, "keep me");
 });
 
@@ -106,4 +106,12 @@ test("a send stuck in 'sending' becomes 'unknown' (never resent by itself), a fr
   assert.equal((await q.getOutboxItem(old))?.status, "unknown");
   assert.equal((await q.getOutboxItem(fresh))?.status, "sending");
   assert.equal((await q.claimQueued()).length, 0); // an 'unknown' item is not claimed again
+});
+
+test("a reply with media and a price keeps them; a plain reply has none", async () => {
+  const withMedia = await q.createOutboxItem(A, "30", "", "human", "queued", null, 1, { media: ["111", "222"], price: 15 });
+  const item = (await q.getOutboxItem(withMedia))!;
+  assert.deepEqual([item.media, item.price], [["111", "222"], 15]);
+  const plain = (await q.getOutboxItem(await q.createOutboxItem(A, "30", "hi", "human", "queued", null, 1, { media: [], price: 0 })))!;
+  assert.deepEqual([plain.media, plain.price], [null, null]);
 });

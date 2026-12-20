@@ -7,6 +7,7 @@ export default async function ConnectionPage({ searchParams }: { searchParams: P
   return (
     <div className="page">
       <FlashNote />
+      <h2>Connection</h2>
       <SetupCard welcome={q.welcome === "1"} />
       <ConnectionView />
     </div>
