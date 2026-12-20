@@ -7,9 +7,9 @@ import { requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { membershipOf, parsePermissions } from "../accounts/queries.ts";
 import { addFact, assignedCount, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
-import { askForHelp, awayNow, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
+import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
-import { fetchMedia, handleWebhook, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
+import { fetchMedia, handleWebhook, handoffSummary, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
 
 /** The account the caller may use, and the fan named in the URL (404 when that fan is not this account's). */
 async function fanOf(ctx: Ctx, permission: TeamPermission = "inbox.view") {
@@ -165,6 +165,7 @@ export const nicknameHandler: Handler = async (ctx) => {
       if (actorRole === "Team Manager" && ["Owner", "Supervisor"].includes(target.role)) throw new HttpError(403, "You cannot assign chats to a superior role.");
     }
     await setAssigned(account.account_id, fan.fan_id, body.assignedUserId, ctx.user.id);
+    if (body.assignedUserId !== null && body.assignedUserId !== fan.assigned_user_id) await handOffChat(ctx.user.id, body.assignedUserId, { ownerId, accountId: account.account_id, fanId: fan.fan_id, summary: await handoffSummary(account.account_id, fan) });
   }
   return { ok: true };
 };

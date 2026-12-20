@@ -10,7 +10,7 @@ import { rateLimit } from "../auth/service.ts";
 import { readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -254,6 +254,17 @@ export async function setImportPaused(account: Account, paused: boolean): Promis
     await resumeImport(account.account_id);
     if (account.sync_status === "failed") await startAccountSync(account.account_id); // a pause leaves the chat import "failed", and only a finished import starts again by itself
   }
+}
+
+// ---- handing a chat to a chatter
+/** What a chatter needs to pick a chat up: the fan, what he spent, why a person had to take it (when Jazz or a tip sent it to a person) and his last words. */
+export async function handoffSummary(accountId: string, fan: Fan): Promise<string> {
+  const label = fan.nickname || fan.name || fan.username || fan.fan_id;
+  const last = (await recentMessages(accountId, fan.fan_id, 12)).filter((m) => m.direction === "in" && m.text.trim()).at(-1);
+  const why = fan.mode === "human" && fan.handoff_reason ? ` Why a person: ${fan.handoff_reason}.` : "";
+  const spend = fan.total_spend > 0 ? ` Spent $${Math.round(fan.total_spend)}.` : "";
+  const said = last ? ` Last from him: "${last.text.trim().slice(0, 140)}"` : "";
+  return `${label}.${spend}${why}${said}`;
 }
 
 /** One round for the worker: continue every running import that nobody else is working on. */

@@ -8,7 +8,7 @@ import { can, type TeamAlert, type TeamAlerts as Alerts, type TeamReplyTarget } 
 import { MoveChatsDialog } from "./MoveChatsDialog.tsx";
 import { useSession } from "./session.tsx";
 
-const WHO = ["Help asked", "Team Manager", "Supervisor", "Owner", "Reminder", "Note"]; // 0 asked for help, 1 to 3 the ladder, 4 a reminder, 5 a chatter's note for the Account Manager
+const WHO = ["Help asked", "Team Manager", "Supervisor", "Owner", "Reminder", "Note", "Handed to you"]; // 0 asked for help, 1 to 3 the ladder, 4 a reminder, 5 a chatter's note for the Account Manager, 6 a chat given to a chatter
 
 const LADDER = /^(.*) has waited (\d+) minutes? for a reply\.$/; // "<fan> has waited 305 minutes for a reply."
 const REMIND = /^(.*) is waiting for your reply \((\d+) minutes?\)\.$/; // "<fan> is waiting for your reply (6 minutes)."
@@ -86,7 +86,7 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
                   <span className="tm-muted-text">{a.accountName}, {ago(a.at)} ago</span>
                 </div>
                 <div className="tm-leave-actions">
-                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>{a.level === 5 ? "Open chat" : "Answer"}</Link>}
+                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>{a.level === 5 || a.level === 6 ? "Open chat" : "Answer"}</Link>}
                   {mayAssign && nudgeTo && <button type="button" className="tm-need-btn tm-small" disabled={nudgeTo === "chatter" && !a.heldBy} title={nudgeTo === "chatter" && !a.heldBy ? "Nobody holds this chat: give it to a chatter" : undefined} onClick={() => nudge(a)}>{nudgeTo === "chatter" ? "Nudge chatter" : "Nudge Team Manager"}</button>}
                   {mayAssign && <button type="button" className="tm-ghost-btn" onClick={() => setHanding(a)}>Reassign</button>}
                   {mayAssign && <Link className="tm-ghost-btn" href={`/inbox/${encodeURIComponent(a.fanId)}`}>Open chat</Link>}

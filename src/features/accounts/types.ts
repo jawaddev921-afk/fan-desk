@@ -267,7 +267,7 @@ export type TeamLeave = {
 };
 export type TeamLeaves = { items: TeamLeave[]; /** The viewer may decide requests and mark people away. */ manager: boolean; /** Active members who work chats, to judge how many others are away. */ chatters: number };
 
-/** An alert for one person. `level` 1 = Team Manager, 2 = Supervisor, 3 = Owner (the ladder for a chat waiting too long); 0 = someone asked for help; 4 = a reminder (automatic for the chatter who holds the chat, or a nudge from the person above). */
+/** An alert for one person. `level` 1 = Team Manager, 2 = Supervisor, 3 = Owner (the ladder for a chat waiting too long); 0 = someone asked for help; 4 = a reminder (automatic for the chatter who holds the chat, or a nudge from the person above); 5 = a chatter's note for the Account Manager; 6 = a chat handed to a chatter. */
 export type TeamAlert = { id: number; accountId: string; accountName: string; fanId: string; level: number; text: string; at: number; read: boolean; heldBy: string | null; heldById: number | null };
 export type TeamAlerts = { items: TeamAlert[]; unread: number };
 export type TeamReplyTarget = { minutes: number; canEdit: boolean };

@@ -563,6 +563,8 @@ export async function askForHelp(userId: number, a: { ownerId: number; accountId
 export const LEVEL_REMINDER = 4;
 /** A note a chatter left for the Account Managers: they pick it up and teach Jazz. Level 5. */
 const LEVEL_NOTE = 5;
+/** A chat handed to a chatter, with what they need to pick it up without reading the whole history. Level 6. */
+const LEVEL_HANDOFF = 6;
 
 /**
  * "Nudge": the person above reminds the one below about a late chat. A Team Manager nudges the chatter who holds the chat, a Supervisor or the
@@ -596,6 +598,12 @@ export async function nudge(actorId: number, a: { accountId: string; fanId: stri
 }
 
 /** A chatter's note about a fan, passed on to the Account Managers who see the account (never the one who wrote it, nor anyone away). Returns how many were told. */
+/** Tells the chatter a chat was just given to them: who gave it, the fan, why it needed a person, and his last words. Returns how many were told (0 when the chatter gave it to themselves). */
+export async function handOffChat(actorId: number, chatterId: number, a: { ownerId: number; accountId: string; fanId: string; summary: string }, now = Date.now()): Promise<number> {
+  if (chatterId === actorId) return 0;
+  return addWaitAlerts(a.ownerId, [chatterId], { accountId: a.accountId, fanId: a.fanId, since: now, level: LEVEL_HANDOFF, text: `${await userLabel(actorId)} gave you ${a.summary}`.slice(0, 600) });
+}
+
 export async function noteForAccountManagers(userId: number, a: { ownerId: number; accountId: string; fanId: string; fanLabel: string; note: string }, now = Date.now()): Promise<number> {
   const away = await awayUserIds(a.ownerId, now);
   const who = (await membersWithRole(a.ownerId, a.accountId, "Account Manager", away)).filter((id) => id !== userId);
