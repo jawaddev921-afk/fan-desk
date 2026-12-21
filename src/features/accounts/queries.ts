@@ -628,9 +628,14 @@ export async function chatsHeldBy(ownerId: number, userId: number): Promise<numb
 
 /** Move one member's chats to another member, or back to the queue with null. Returns how many moved. */
 export async function moveChats(ownerId: number, userId: number, toUserId: number | null, byUserId: number): Promise<number> {
+  const now = Date.now();
+  await db.run(
+    "INSERT INTO assignment_events (account_id, fan_id, from_user_id, to_user_id, by_user_id, at) SELECT account_id, fan_id, assigned_user_id, ?::integer, ?::integer, ?::bigint FROM fans WHERE assigned_user_id = ? AND account_id IN (SELECT account_id FROM accounts WHERE user_id = ?)",
+    [toUserId, byUserId, now, userId, ownerId],
+  );
   return db.run(
     "UPDATE fans SET assigned_user_id = ?, assigned_by_user_id = ?, assigned_at = ? WHERE assigned_user_id = ? AND account_id IN (SELECT account_id FROM accounts WHERE user_id = ?)",
-    [toUserId, toUserId === null ? null : byUserId, toUserId === null ? null : Date.now(), userId, ownerId],
+    [toUserId, toUserId === null ? null : byUserId, toUserId === null ? null : now, userId, ownerId],
   );
 }
 
