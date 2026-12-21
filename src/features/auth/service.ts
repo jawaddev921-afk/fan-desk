@@ -1,10 +1,11 @@
 // Auth logic: sign-up, login, sessions, rate limits.
 import "server-only";
+import { randomInt } from "node:crypto";
 import { config } from "../../lib/config.ts";
 import { hashPassword, randomToken, sha256, verifyPassword } from "../../lib/crypto.ts";
 import { HttpError } from "../../lib/http.ts";
 import { sendEmail } from "../../lib/integrations/resend.ts";
-import { clearRateLimit, deleteExpiredRateLimits, deleteExpiredSessions, deleteExpiredSignupRequests, deleteSession, getSessionUser, getUserByEmail, hitRateLimit, insertSession, insertUser, savePendingSignup, takePendingSignup, type User } from "./queries.ts";
+import { clearRateLimit, deleteExpiredRateLimits, deleteExpiredSessions, deleteExpiredSignupRequests, deleteSession, deleteSessionsOfUser, savePasswordReset, takePasswordReset, getSessionUser, getUserByEmail, hitRateLimit, insertSession, insertUser, savePendingSignup, setUserName, setUserPassword, takePendingSignup, type User } from "./queries.ts";
 import { EMAIL_RE, nameProblem, passwordProblems } from "./schema.ts";
 
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -25,12 +26,13 @@ export async function rateLimit(key: string, max: number, windowMs: number, mess
   if ((await hitRateLimit(key, windowMs)).n > max) throw new HttpError(429, message);
 }
 
-const VERIFY_LINK_MS = 24 * 60 * 60 * 1000;
+const OTP_MS = 15 * 60 * 1000;
+const OTP_TRIES = 6; // wrong or right, per email per OTP_MS: a 6-digit code cannot be guessed in that many tries
 
-/** The account now (no email provider configured), or `pending`: an email with a confirmation link was sent and the account is created when it is opened. */
+/** The account now (no email provider configured), or `pending`: an email with a 6-digit code was sent and the account is created when the code is entered. */
 export type SignupResult = { user: User } | { pending: true };
 
-export async function signup(name: string, email: string, password: string, acceptedTerms: boolean, origin: string): Promise<SignupResult> {
+export async function signup(name: string, email: string, password: string, acceptedTerms: boolean): Promise<SignupResult> {
   if (!config.allowSignup) throw new HttpError(403, "Sign-ups are closed on this server.");
   email = email.trim().toLowerCase();
   name = name.trim().replace(/\s+/g, " ");
@@ -54,26 +56,27 @@ export async function signup(name: string, email: string, password: string, acce
     }
   }
 
-  // The account does not exist until the email is confirmed: keep the request, send the link.
+  // The account does not exist until the email is confirmed: keep the request, send a 6-digit code. Only the hash of email + code is stored.
   if (await getUserByEmail(email)) throw taken();
-  const token = randomToken(32);
-  await savePendingSignup({ tokenHash: sha256(token), email, name, pwHash: pw, termsAcceptedAt: Date.now(), expiresAt: Date.now() + VERIFY_LINK_MS });
-  const link = `${config.publicUrl || origin}/verify?token=${token}`;
+  const code = String(randomInt(100000, 1000000));
+  await savePendingSignup({ tokenHash: sha256(`${email}:${code}`), email, name, pwHash: pw, termsAcceptedAt: Date.now(), expiresAt: Date.now() + OTP_MS });
   await sendEmail({
     to: email,
-    subject: "Confirm your email for Fan Desk",
-    text: `Hi ${name},\n\nConfirm your email to finish creating your Fan Desk account:\n\n${link}\n\nThe link works once and expires in 24 hours. If you did not sign up, you can ignore this email.\n`,
-    html: `<p>Hi ${escapeHtml(name)},</p><p>Confirm your email to finish creating your Fan Desk account:</p><p><a href="${link}">Confirm my email</a></p><p style="color:#666">The link works once and expires in 24 hours. If you did not sign up, you can ignore this email.</p>`,
+    subject: `${code} is your Fan Desk code`,
+    text: `Hi ${name},\n\nYour Fan Desk confirmation code is ${code}\n\nEnter it on the sign-up page to finish creating your account. The code works once and expires in 15 minutes. If you did not sign up, you can ignore this email.\n`,
+    html: `<p>Hi ${escapeHtml(name)},</p><p>Your Fan Desk confirmation code is</p><p style="font-size:28px;font-weight:600">${code}</p><p style="color:#666">Enter it on the sign-up page to finish creating your account. The code works once and expires in 15 minutes. If you did not sign up, you can ignore this email.</p>`,
   });
   return { pending: true };
 }
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** Opening the emailed link: creates the account (with the name, password and consent from the sign-up) and returns it. The link works once. */
-export async function verifyEmail(token: string): Promise<User> {
-  const pending = /^[A-Za-z0-9_-]{20,100}$/.test(token) ? await takePendingSignup(sha256(token)) : undefined;
-  if (!pending) throw new HttpError(400, "This link has expired or was already used. Sign up again to get a new one.");
+/** Entering the emailed code: creates the account (with the name, password and consent from the sign-up) and returns it. The code works once. */
+export async function verifyEmail(email: string, code: string): Promise<User> {
+  email = email.trim().toLowerCase();
+  await rateLimit(`otp:${email}`, OTP_TRIES, OTP_MS, "Too many wrong codes. Wait a few minutes, or go back and ask for a new code.");
+  const pending = /^\d{6}$/.test(code.trim()) ? await takePendingSignup(sha256(`${email}:${code.trim()}`)) : undefined;
+  if (!pending) throw new HttpError(400, "That code is wrong or has expired. Check the email, or ask for a new code.");
   try {
     return await insertUser(pending.email, pending.pw_hash, pending.name, { termsAcceptedAt: pending.terms_accepted_at });
   } catch (err) {
@@ -129,4 +132,59 @@ export async function purgeExpiredSessions(): Promise<void> {
   await deleteExpiredSessions();
   await deleteExpiredRateLimits();
   await deleteExpiredSignupRequests();
+}
+
+// ---- forgot password: a 6-digit code by email, then a new password
+/**
+ * Emails a reset code when this address has an account. It answers the same either way (and swallows a mail failure), so nobody can use it
+ * to find out which emails have accounts.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  email = email.trim().toLowerCase();
+  const user = EMAIL_RE.test(email) ? await getUserByEmail(email) : undefined;
+  if (!user || !config.resendApiKey) return;
+  const code = String(randomInt(100000, 1000000));
+  await savePasswordReset(sha256(`reset:${email}:${code}`), user.id, Date.now() + OTP_MS);
+  try {
+    await sendEmail({
+      to: email,
+      subject: `${code} is your Fan Desk reset code`,
+      text: `Hi,\n\nYour Fan Desk password reset code is ${code}\n\nEnter it on the reset page with your new password. The code works once and expires in 15 minutes. If you did not ask for this, ignore this email: your password has not changed.`,
+      html: `<p>Hi,</p><p>Your Fan Desk password reset code is</p><p style="font-size:28px;font-weight:600">${code}</p><p style="color:#666">Enter it on the reset page with your new password. The code works once and expires in 15 minutes. If you did not ask for this, ignore this email: your password has not changed.</p>`,
+    });
+  } catch (err) {
+    console.error("[auth] reset email not sent:", err instanceof Error ? err.message : err);
+  }
+}
+
+/** The emailed code plus a new password (same rules as sign-up). The code works once; every login of this person ends. */
+export async function resetPassword(email: string, code: string, password: string): Promise<void> {
+  email = email.trim().toLowerCase();
+  await rateLimit(`reset:${email}`, OTP_TRIES, OTP_MS, "Too many wrong codes. Wait a few minutes, or ask for a new code.");
+  const problem = passwordProblems(password, email)[0];
+  if (problem) throw new HttpError(400, problem, { password: problem }); // checked before the code is used up
+  const row = /^\d{6}$/.test(code.trim()) ? await takePasswordReset(sha256(`reset:${email}:${code.trim()}`)) : undefined;
+  if (!row) throw new HttpError(400, "That code is wrong or has expired. Ask for a new one.", { code: "That code is wrong or has expired." });
+  await setUserPassword(row.user_id, await hashPassword(password));
+  await deleteSessionsOfUser(row.user_id);
+}
+
+// ---- the person's own account settings
+/** Saves a new display name (same rules as sign-up). */
+export async function changeName(userId: number, name: string): Promise<void> {
+  name = name.trim().replace(/\s+/g, " ");
+  const issue = nameProblem(name);
+  if (issue) throw new HttpError(400, issue, { name: issue });
+  await setUserName(userId, name);
+}
+
+/** A new password, only for someone who knows the current one (same rules as sign-up). Rate limited so it cannot be used to guess the current one. */
+export async function changePassword(email: string, current: string, next: string): Promise<void> {
+  const user = await getUserByEmail(email);
+  if (!user) throw new HttpError(401, "Please log in.");
+  await rateLimit(`password:${user.id}`, 8, 15 * 60 * 1000);
+  if (!(await verifyPassword(current, user.pw_hash))) throw new HttpError(400, "The current password is wrong.", { current: "The current password is wrong." });
+  const problem = passwordProblems(next, user.email)[0];
+  if (problem) throw new HttpError(400, problem, { password: problem });
+  await setUserPassword(user.id, await hashPassword(next));
 }

@@ -12,10 +12,10 @@ export type ItemData = {
   bump: { message: string; price: number; trigger: string; media: Media[]; onlyLists: number[]; neverLists: number[] };
   script: { name: string; trigger: string; steps: string[]; expiresHours?: number; exitOn?: boolean; exitLimit?: number; startsOn?: ScriptStart; keywords?: string[]; stepOptions?: ScriptStep[] };
   flow: Flow;
-  update: { content: string; endsAt: number; startsAt?: number };
+  update: { content: string; endsAt: number; startsAt?: number; auto?: boolean };
   sample: { category: string; title: string; fan: string[] };
   /** A group of fans. `ofId` is set when it was copied from an OnlyFans list (a snapshot of its name and size); `rules` when it is defined by rules. */
-  fanlist: { name: string; ofId: string | null; count: number | null; rules?: RuleGroup; updatedAt?: number; /** a list copied from OnlyFans is filled a page at a time: */ done?: boolean; cursor?: string | null; capped?: boolean; total?: number };
+  fanlist: { name: string; /** what the list is for, for teammates */ description?: string; ofId: string | null; count: number | null; rules?: RuleGroup; updatedAt?: number; /** a list copied from OnlyFans is filled a page at a time: */ done?: boolean; cursor?: string | null; capped?: boolean; total?: number };
 };
 export type Item<K extends ItemKind = ItemKind> = { id: number; live: boolean; data: ItemData[K] };
 export type CreatorView = {
@@ -29,6 +29,8 @@ export type CreatorView = {
   counts: Record<ItemKind, number>;
 };
 
+/** A creator the account follows, who can be tagged in a message. */
+export type Following = { id: number; username: string | null; name: string; avatar: string | null };
 export type OfList = { id: string; name: string; type: string; usersCount: number };
 export type VaultFolder = { id: string; name: string; photos: number; videos: number; audios: number };
 export type SentPpv = { text: string; price: number; media: Media[]; sentAt: number; fans?: number };
@@ -38,5 +40,5 @@ export type FanPreview = {
   total: number;
   spend: number;
   buckets: [number, number, number, number]; // $0 or less, over $0 under $50, $50 to under $200, $200+
-  fans: { id: string; username: string | null; name: string | null; spend: number; lastMessageAt: number | null; subscribedAt: number | null; human: boolean; avatar: string | null }[];
+  fans: { id: string; username: string | null; name: string | null; spend: number; spendKnown: boolean; lastMessageAt: number | null; subscribedAt: number | null; expiresAt: number | null; lastPaidAt: number | null; tier: string | null; hasChat: boolean; tips: number | null; lists: string[]; human: boolean; avatar: string | null }[];
 };

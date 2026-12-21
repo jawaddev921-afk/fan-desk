@@ -10,6 +10,7 @@
     "dev": "next dev --webpack",
     "build": "next build",
     "start": "next start",
+    "worker": "node --env-file-if-exists=.env --conditions=react-server scripts/worker.ts",
     "up": "bash scripts/up.sh",
     "db:dev": "node scripts/dev-db.ts",
     "demo": "node --conditions=react-server scripts/demo.ts",
@@ -17,12 +18,14 @@
     "test": "npm run check && npm run test:unit && npm run test:e2e",
     "test:unit": "node --conditions=react-server --test \"tests/unit/**/*.test.ts\"",
     "test:e2e": "node --conditions=react-server tests/e2e/run.ts",
+    "test:browser": "playwright test --config tests/browser/playwright.config.ts --headed",
+    "test:browser:headless": "playwright test --config tests/browser/playwright.config.ts",
     "check": "tsc --noEmit && node scripts/check-boundaries.ts && knip"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "latest",
     "next": "^16.4.6",
     "pg": "^8.23.1",
+    "pg-boss": "^10.4.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1",
@@ -31,6 +34,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.16",
     "@electric-sql/pglite-socket": "^0.2.19",
+    "@playwright/test": "^1.65.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",

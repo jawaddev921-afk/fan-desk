@@ -1,53 +1,129 @@
 "use client";
 import { Loading } from "@/components/common/Loading.tsx";
+import Link from "next/link";
+import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { AI_NAME } from "@/config/ai.ts";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
+import { can } from "@/features/accounts/types.ts";
 import { FanListItem } from "@/features/inbox/components/FanListItem.tsx";
+import { NotificationsBell } from "@/features/inbox/components/NotificationsBell.tsx";
+import { previewOf } from "@/features/inbox/schema.ts";
 import { useSync, useSyncState } from "@/features/inbox/components/useSync.tsx";
 import type { FanRow } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
+import { ImportStatus } from "./ImportStatus.tsx";
 import { InboxContext } from "./inbox-context.tsx";
 
-const TIERS = [["", "All"], ["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]] as const;
+const TIERS = [["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]] as const;
+const SORTS = [["recent", "Newest First"], ["oldest", "Oldest First"], ["spend", "Top Spenders"], ["least", "Least Spent"], ["newest_fans", "Newest Fans"], ["oldest_fans", "Oldest Fans"]] as const;
+type Sort = (typeof SORTS)[number][0];
+const SUPER_FAN_SPEND = 200; // "Super Fans" here = fans who spent $200 or more
+const WITHIN = [["", "All"], ["0.0417", "1h"], ["0.5", "12h"], ["1", "1d"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["365", "1y"]] as const;
+type Filters = { min: string; max: string; within: string; hideAi: boolean; hideRead: boolean; hideAnswered: boolean };
+const NO_FILTERS: Filters = { min: "", max: "", within: "", hideAi: false, hideRead: false, hideAnswered: false };
+const SPEND_TOP = 5000;
+const DAY = 24 * 60 * 60 * 1000;
 
 // The list stays mounted while the right side changes between /inbox (nothing chosen) and /inbox/<fan>.
 export default function InboxLayout({ children }: { children: ReactNode }) {
-  const { account, call, refreshMe } = useSession();
+  const { account, me, call, refreshMe } = useSession();
   const { lastSync } = useSyncState();
   const segment = useSelectedLayoutSegment(); // the fan id when a conversation is open
   const { sync, busy } = useSync();
   const [tier, setTier] = useState("");
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [assignedFilter, setAssignedFilter] = useState<"" | "unassigned" | "me" | "any" | "user">("");
+  const [assignedTo, setAssignedTo] = useState("");
+  const [panel, setPanel] = useState<null | "filters" | "sort" | "bell">(null); // one panel open at a time
+  const showFilters = panel === "filters";
+  const [search, setSearch] = useState("");
+  const [tab, setTab] = useState<"all" | "unread" | "super" | "unassigned" | "overdue">("all");
+  const [sort, setSort] = useState<Sort>("recent");
+  const [unreadFirst, setUnreadFirst] = useState(false);
+  const showSort = panel === "sort";
+  const [tiersOpen, setTiersOpen] = useState(false);
+  const active = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) || assignedFilter !== "" || assignedTo !== "";
   const [fans, setFans] = useState<FanRow[] | null>(null);
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const accountId = account?.accountId;
+  const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
+  const [assignees, setAssignees] = useState<{ id: number; name: string }[]>([]);
+  const [groups, setGroups] = useState<{ id: number; name: string; member_ids: number[] }[]>([]);
+  const [countRows, setCountRows] = useState<FanRow[] | null>(null);
+  const [mineOnly, setMineOnly] = useState(false);
+
+  useEffect(() => {
+    if (!me) return;
+    // Chatters (no assign permission) default to seeing only their assigned chats.
+    if (me.role !== "owner" && !can(me, "team.assign_creators")) setMineOnly(true);
+  }, [me]);
+
+  useEffect(() => {
+    if (!canAssign) return;
+    void call<{ members: { user_id: number; name: string; email: string; status: string; role: string; permissions: string[] }[]; groups?: { id: number; name: string; member_ids: number[] }[] }>("GET", "/api/team")
+      .then((t) => {
+        const eligible = t.members.filter((m) => m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view"));
+        setAssignees(eligible.map((m) => ({ id: m.user_id, name: m.name || m.email })));
+        setGroups((t.groups ?? []).map((g) => ({ id: g.id, name: g.name, member_ids: g.member_ids.filter((id) => eligible.some((m) => m.user_id === id)) })));
+      })
+      .catch(() => { setAssignees([]); setGroups([]); });
+  }, [canAssign, call]);
+
 
   useEffect(() => {
     if (!accountId) return;
     let live = true;
-    const load = () =>
-      call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans${tier ? `?tier=${tier}` : ""}`)
+    const load = () => {
+      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }) });
+      if (mineOnly) p.set("assigned", "me");
+      else if (assignedFilter === "user" && assignedTo) p.set("assignedTo", assignedTo);
+      else if (assignedFilter) p.set("assigned", assignedFilter);
+      void call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans?${p}`)
         .then((f) => live && setFans(f))
         .catch(() => {});
-    void load();
+    };
+    const first = setTimeout(() => void load(), search.trim() ? 250 : 0); // typing waits a moment before it asks
     const t = setInterval(() => {
       if (!document.hidden) void load();
-    }, 6000);
+    }, 30000);
     return () => {
       live = false;
+      clearTimeout(first);
       clearInterval(t);
     };
-  }, [accountId, tier, version, lastSync?.at, call]);
+  }, [accountId, tier, filters, sort, unreadFirst, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
+
+  // Counts for manager view (unfiltered by assignment).
+  useEffect(() => {
+    if (!accountId || !canAssign) { setCountRows(null); return; }
+    let live = true;
+    const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }) });
+    void call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans?${p}`)
+      .then((f) => live && setCountRows(f))
+      .catch(() => {});
+    return () => { live = false; };
+  }, [accountId, canAssign, sort, unreadFirst, search, tier, filters, version, lastSync?.at, call]);
+
+  // A click anywhere outside the open panel (or Esc) closes it.
+  useEffect(() => {
+    if (!panel) return;
+    const away = (e: MouseEvent) => { if (!(e.target as Element).closest?.(".pop-wrap, .bell-wrap")) setPanel(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel(null); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [panel]);
 
   const value = useMemo(() => ({ reload }), [reload]);
 
-  // While the first import runs in the background, keep its progress fresh (the chat list reloads itself every few seconds).
-  const importing = account?.sync.status === "running";
+  // While the first import or the fan roster runs in the background, keep its progress fresh (the chat list reloads itself every few seconds).
+  const importing = account?.sync.status === "running" || account?.roster.status === "running";
   useEffect(() => {
     if (!importing) return;
     const t = setInterval(() => void refreshMe().catch(() => {}), 4000);
@@ -57,54 +133,109 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   // A key without an account (or a first run): show the checklist with the button for the next step instead of a dead end.
   if (!account) return <div className="page"><FlashNote /><SetupCard /></div>;
 
-  const need = (fans ?? []).filter((f) => f.pending).length;
+  const unread = (fans ?? []).filter((f) => f.unread).length;
+  const shown = (fans ?? [])
+    .filter((f) => (tab === "unread" ? f.unread : tab === "super" ? f.total_spend >= SUPER_FAN_SPEND : tab === "unassigned" ? !f.assigned_user_id : tab === "overdue" ? (f.unread && !!f.last_message_at && f.last_message_at < Date.now() - 30 * 60 * 1000) : true))
+    .filter((f) => !(filters.hideRead || filters.hideAnswered) || f.unread) // we only know whether his last message is unanswered: that is both "read" and "answered" here
+    .filter((f) => !search.trim() || `${f.name ?? ""} ${f.username ?? ""} ${f.nickname ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <InboxContext.Provider value={value}>
       <div className={`inbox${segment ? " has-fan" : ""}`}>
         <aside>
           <div className="toolbar">
-            <div className="row">
-              <AccountSelect />
-              <button className="ghost" disabled={busy} onClick={() => void sync()} title="Fetch every chat and its full conversation history from OFMAPI (uses credits)">
-                {busy ? "Syncing…" : "Sync"}
-              </button>
+            <div className="row"><Link href="/communications/super-mass" className="super-mass grow"><SendIcon /> New Super Mass</Link><NotificationsBell open={panel === "bell"} onToggle={() => setPanel(panel === "bell" ? null : "bell")} onClose={() => setPanel(null)} accountId={account.accountId} accountName={account.displayName ?? account.accountId} superFanIds={new Set((fans ?? []).filter((f) => f.total_spend >= SUPER_FAN_SPEND).map((f) => f.fan_id))} /></div>
+            <div className="search-row">
+              <label className="isearch"><SearchIcon /><input type="search" aria-label="Search fans" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+              <span className="pop-wrap">
+                <button className={`icon-btn${active ? " on" : ""}`} aria-label="Filters" aria-expanded={showFilters} title="Filters" onClick={() => setPanel(showFilters ? null : "filters")}><FilterIcon /></button>
+                  {showFilters && (
+                    <div className="inbox-filters" role="group" aria-label="Filters">
+                      <div className="row"><b className="grow">Filters</b><button className="ghost" disabled={!active} onClick={() => { setFilters(NO_FILTERS); setAssignedFilter(""); setAssignedTo(""); }}>Clear filters</button></div>
+                      <label className="row"><span className="grow">Hide read messages</span><input type="checkbox" role="switch" checked={filters.hideRead} onChange={(e) => setFilters({ ...filters, hideRead: e.target.checked })} /></label>
+                      <label className="row"><span className="grow">Hide chats handled by {AI_NAME}</span><input type="checkbox" role="switch" checked={filters.hideAi} onChange={(e) => setFilters({ ...filters, hideAi: e.target.checked })} /></label>
+                      <label className="row"><span className="grow">Hide answered fans</span><input type="checkbox" role="switch" checked={filters.hideAnswered} onChange={(e) => setFilters({ ...filters, hideAnswered: e.target.checked })} /></label>
+                      <label className="row"><span className="grow">Hide expired</span><input type="checkbox" role="switch" disabled title="Expired fans are not told apart yet" /></label>
+                      <label className="row"><span className="grow">Hide creators</span><input type="checkbox" role="switch" disabled title="Other creators are not told apart yet" /></label>
+                      <label className="row"><span className="grow">Hide deleted fans</span><input type="checkbox" role="switch" disabled title="Deleted fans are not told apart yet" /></label>
+                      <b>Assignment</b>
+                      <div className="chips" role="group" aria-label="Assignment">
+                        {[["", "All"], ["unassigned", "Unassigned"], ["me", "Assigned to me"], ["any", "Assigned"]].map(([v, label]) => <button key={v} type="button" className={assignedFilter === v ? "on" : ""} aria-pressed={assignedFilter === v} onClick={() => { setAssignedFilter(v as "" | "unassigned" | "me" | "any"); setAssignedTo(""); }}>{label}</button>)}
+                      </div>
+                      {canAssign && assignees.length > 0 && (
+                        <label className="field"><span>Assigned to chatter</span>
+                          <select value={assignedFilter === "user" ? assignedTo : ""} onChange={(e) => { const v = e.target.value; if (!v) { setAssignedFilter(""); setAssignedTo(""); } else { setAssignedFilter("user"); setAssignedTo(v); } }}>
+                            <option value="">Any chatter</option>
+                            {assignees.map((a) => <option key={a.id} value={String(a.id)}>{a.name}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      <b>Spend Range</b>
+                      <input type="range" min="0" max={SPEND_TOP} step="50" aria-label="Spend from" value={Math.min(Number(filters.min) || 0, SPEND_TOP)} onChange={(e) => setFilters({ ...filters, min: e.target.value === "0" ? "" : e.target.value })} />
+                      <div className="row"><span className="muted">$0</span><span className="grow" /><span className="muted">$1k</span><span className="grow" /><span className="muted">$2.5k</span><span className="grow" /><span className="muted">$5k+</span></div>
+                      <div className="row">
+                        <label className="grow">$<input type="number" min="0" inputMode="numeric" placeholder="Min" aria-label="Spend from ($)" value={filters.min} onChange={(e) => setFilters({ ...filters, min: e.target.value })} /></label>
+                        <span>to</span>
+                        <label className="grow">$<input type="number" min="0" inputMode="numeric" placeholder="Max" aria-label="to ($)" value={filters.max} onChange={(e) => setFilters({ ...filters, max: e.target.value })} /></label>
+                      </div>
+                      <b>Subscribed Within</b>
+                      <div className="chips" role="group" aria-label="Subscribed within">{WITHIN.map(([v, label]) => <button key={v} type="button" className={filters.within === v ? "on" : ""} aria-pressed={filters.within === v} onClick={() => setFilters({ ...filters, within: v })}>{label}</button>)}</div>
+                      <button type="button" className="primary" onClick={() => setPanel(null)}>Apply Filters</button>
+                    </div>
+                  )}
+              </span>
+              <span className="pop-wrap">
+                <button className={`icon-btn${showSort ? " on" : ""}`} aria-label="Sort" aria-expanded={showSort} title="Sort" onClick={() => setPanel(showSort ? null : "sort")}><SortIcon /></button>
+                {showSort && (
+                  <div className="pop-menu" role="menu" aria-label="Sort">
+                    <label className="row"><span className="grow">Show unread fans first</span><input type="checkbox" role="switch" checked={unreadFirst} onChange={(e) => setUnreadFirst(e.target.checked)} /></label>
+                    <b>Sort by</b>
+                    {SORTS.map(([k, label]) => <button key={k} type="button" role="menuitemradio" aria-checked={sort === k} className={sort === k ? "on" : ""} onClick={() => { setSort(k); setPanel(null); }}>{label}{sort === k && <CheckIcon />}</button>)}
+                  </div>
+                )}
+              </span>
             </div>
-            <div className="seg" role="group" aria-label="Filter by tier">
-              {TIERS.map(([value, label]) => (
-                <button key={value} aria-pressed={tier === value} className={tier === value ? "active" : ""} onClick={() => setTier(value)}>{label}</button>
-              ))}
-            </div>
-            <div className="queue">
-              {fans && (need ? <><b>{need}</b> waiting for you</> : fans.length ? "Nothing waiting for you" : "")}
+            <div className="list-tabs" role="group" aria-label="Chats">
+              <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
+              <button className={`lpill${tab === "unread" ? " on" : ""}`} aria-pressed={tab === "unread"} title="Chats where his last message has no answer yet" onClick={() => setTab("unread")}>Unread{unread > 0 && <span className="lpill-n">{unread}</span>}</button>
+              <button className={`lpill${tab === "unassigned" ? " on" : ""}`} aria-pressed={tab === "unassigned"} title="Chats with no chatter assigned" onClick={() => setTab("unassigned")}>Unassigned</button>
+              <button className={`lpill${tab === "overdue" ? " on" : ""}`} aria-pressed={tab === "overdue"} title="Unread chats waiting more than 30 minutes" onClick={() => setTab("overdue")}>Overdue</button>
+              <button className={`lpill${tab === "super" ? " on" : ""}`} aria-pressed={tab === "super"} title={`Fans who spent $${SUPER_FAN_SPEND} or more`} onClick={() => setTab("super")}>Super Fans</button>
+              <button className={`lpill${mineOnly ? " on" : ""}`} aria-pressed={mineOnly} title="Show only chats assigned to me" onClick={() => { setMineOnly((v) => !v); if (!mineOnly) { setAssignedFilter(""); setAssignedTo(""); } }}>My chats</button>
+              <button className={`lpill plus${tier ? " on" : ""}`} aria-label="More: by temperature" aria-expanded={tiersOpen} title="By temperature (hot, warm, cold)" onClick={() => setTiersOpen((v) => !v)}><PlusIcon /></button>
+              {tiersOpen && TIERS.map(([value, label]) => <button key={value} className={`lpill${tier === value ? " on" : ""}`} aria-pressed={tier === value} onClick={() => setTier(tier === value ? "" : value)}>{label}</button>)}
             </div>
           </div>
-          {account.sync.status === "running" && (
-            <div className="note">Importing the last {account.sync.windowDays} days in the background: {account.sync.chats} chats and {account.sync.messages} messages so far. New chats appear here as they are read.</div>
-          )}
-          {account.sync.status === "failed" && <div className="note">The import stopped: {account.sync.error ?? "an error"}. Press Sync to try again.</div>}
+          <ImportStatus />
           {account.note && <div className="note">{account.note}</div>}
           {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
           <div>
             {fans === null ? (
               <Loading />
-            ) : fans.length ? (
-              fans.map((f) => (
+            ) : shown.length ? (
+              shown.map((f) => (
+                <div key={f.fan_id}>
                 <FanListItem
-                  key={f.fan_id}
                   fan={f}
                   selected={segment === f.fan_id}
-                  summary={f.ai_summary || f.intent}
+                  summary={previewOf(f.last_text) || f.ai_summary || ""}
+                  unread={f.unread}
                   tags={
                     <>
                       {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
                       {f.mode === "human" && <span className="tag human">with a human</span>}
+                      {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
+                      {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
+                      {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
                     </>
                   }
                 />
+                </div>
               ))
-            ) : tier ? (
-              <div className="empty muted">No {tier} fans right now.</div>
+            ) : fans.length ? (
+              <div className="empty muted">No chats match.</div>
+            ) : mineOnly ? (
+              <div className="empty muted">No chats are assigned to you. Turn off "My chats" to look at the rest.</div>
             ) : (
               <div className="empty">
                 <b>No chats loaded yet.</b>

@@ -94,7 +94,7 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
       {drawer === "advanced" && <AdvancedDrawer accountId={accountId} name={AI_NAME} value={view.advanced} nicknames={Array.isArray(view.values.fan_nicknames) ? view.values.fan_nicknames : []} changed={reload} onClose={() => setDrawer(null)} />}
       {drawer === "chats" && <TargetingDrawer kind="chats" accountId={accountId} name={AI_NAME} value={view.targeting.chats} changed={reload} onClose={() => setDrawer(null)} />}
       {drawer === "bump" && <TargetingDrawer kind="bump" accountId={accountId} name={AI_NAME} value={view.targeting.bump} changed={reload} onClose={() => setDrawer(null)} />}
-      {tab === "scripts" && <ScriptsTab accountId={accountId} changed={reload} />}
+      {tab === "scripts" && <ScriptsTab accountId={accountId} creator={account.settings.name || account.displayName || account.username || ""} changed={reload} />}
     </div>
   );
 }

@@ -46,7 +46,7 @@ export function BumpsTab({ accountId, changed }: { accountId: string; changed: (
                 <td>–</td>
                 <td>{b.data.price > 0 ? `$${b.data.price}` : "–"}</td>
                 <td>{b.data.media?.length ? <span className="media-count">{mediaCounts(b.data.media).photos > 0 && <span>{mediaCounts(b.data.media).photos} photos</span>}{mediaCounts(b.data.media).videos > 0 && <span>{mediaCounts(b.data.media).videos} videos</span>}</span> : "–"}</td>
-                <td><Select ariaLabel="Trigger event" value={b.data.trigger} onChange={(trigger) => void save(b.id, b.live, withDefaults({ ...b.data, trigger }))} options={TRIGGERS} /></td>
+                <td><Select ariaLabel="Trigger event" value={b.data.trigger} onChange={(trigger) => void save(b.id, trigger === "Gone quiet" && b.data.trigger !== trigger ? false : b.live, withDefaults({ ...b.data, trigger }))} options={TRIGGERS} /></td>
                 <td><input type="checkbox" aria-label="Live" checked={b.live} onChange={(e) => void save(b.id, e.target.checked, withDefaults(b.data))} /></td>
                 <td className="row-actions">
                   <button onClick={() => setModal({ id: b.id, live: b.live, data: withDefaults(b.data) })}>Edit</button>

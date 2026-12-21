@@ -41,13 +41,22 @@ const state = singleton("db-state", () => ({ ready: null as Promise<void> | null
 async function migrate(): Promise<void> {
   const dir = path.join(process.cwd(), "migrations");
   if (!fs.existsSync(dir)) throw new Error(`migrations folder not found at ${dir} (start the server from the project root)`);
-  const c = await pool().connect();
+  const files = fs.readdirSync(dir).filter((f) => /^\d+_.+\.sql$/.test(f)).sort();
+  // With a transaction pooler the advisory lock would stick to a shared backend, so migrations get their own session connection.
+  // Only when something is pending: a normal cold start must not need one of the few session slots (Supabase free: 15).
+  const own = config.migrateUrl ? new pg.Client({ connectionString: config.migrateUrl }) : null;
+  if (own) {
+    const applied = await pool().query("SELECT name FROM _migrations").then((r) => new Set(r.rows.map((x) => x.name as string)), () => null); // null: the table does not exist yet
+    if (applied && files.every((f) => applied.has(f))) return;
+    await own.connect();
+  }
+  const c: Queryable & { release?: () => void } = own ?? (await pool().connect());
   try {
     await c.query("SELECT pg_advisory_lock(727274)");
     await c.query("CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)");
     await c.query("ALTER TABLE _migrations ENABLE ROW LEVEL SECURITY"); // like every table: closed to Supabase's public REST API
     const done = new Set((await c.query("SELECT name FROM _migrations")).rows.map((r) => r.name as string));
-    for (const file of fs.readdirSync(dir).filter((f) => /^\d+_.+\.sql$/.test(f)).sort()) {
+    for (const file of files) {
       if (done.has(file)) continue;
       await c.query("BEGIN");
       try {
@@ -61,7 +70,8 @@ async function migrate(): Promise<void> {
     }
   } finally {
     await c.query("SELECT pg_advisory_unlock(727274)").catch(() => {});
-    c.release();
+    if (own) await own.end().catch(() => {});
+    else (c as pg.PoolClient).release();
   }
 }
 

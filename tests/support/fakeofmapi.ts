@@ -5,7 +5,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /** `ageDays` per conversation, newest first. Every conversation has two messages: the latest (that age) and one an hour before. */
 export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
-  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, failVsvgOnce: false, vaultCalls: [] as string[] };
+  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, vaultCalls: [] as string[], ledgerNotCreator: false };
   const spend = new Map<number, number>(); // what the provider says each fan spent
   const subscribed = new Map<number, string>(); // when each fan subscribed (ISO)
   const hidden = new Set<number>(); // messages the sender removed
@@ -47,6 +47,12 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
         .sort((a, b) => Date.parse(b.lastMessageTime) - Date.parse(a.lastMessageTime));
       return json(200, { conversations: all.slice(offset, offset + pageSize), cursor: String(offset + pageSize), hasMore: offset + pageSize < all.length });
     }
+    m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/followings$/);
+    if (m) {
+      const from = Number(url.searchParams.get("cursor") ?? 0);
+      const rows = Array.from({ length: Math.max(0, Math.min(25 - from, 10)) }, (_, i) => ({ id: 5000 + from + i, username: `creator${from + i}`, name: from + i === 0 ? "Tom &amp; Jerry" : `Creator ${from + i}`, avatar: null }));
+      return json(200, { followings: rows, cursor: String(from + rows.length), hasMore: from + rows.length < 25 });
+    }
     // Lists, members, spend and fan search for the Creator rules.
     m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/lists$/);
     if (m) return json(200, { lists: [{ id: "77", name: "Old fans", type: "custom", usersCount: 25 }], cursor: null, hasMore: false });
@@ -59,9 +65,30 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
       stats.memberCalls++;
       return json(200, { listId: m[1], users, cursor: String(from + users.length), hasMore: from + users.length < 25 });
     }
+    m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/transactions$/);
+    if (m) { // the ledger, newest first; `ledger` is set by the test, 10 a page
+      stats.ledgerCalls++;
+      if (stats.ledgerNotCreator) return json(403, { code: "account.not_creator", title: "This account is not a creator" });
+      const from = Number(url.searchParams.get("cursor") ?? 0);
+      const take = Math.max(1, Number(url.searchParams.get("pages") ?? 1)) * 10;
+      const all = [...stats.ledger].sort((a, b) => b.at - a.at);
+      const rows = all.slice(from, from + take).map((t) => ({ id: t.id, type: t.type, amount: t.amount, netAmount: t.amount * 0.8, fee: t.amount * 0.2, description: `Payment from <a href="https://onlyfans.com/u${t.userId}">fan</a>`, status: t.status ?? "done", createdAt: new Date(t.at).toISOString(), user: { id: t.userId, username: `u${t.userId}` } }));
+      return json(200, { transactions: rows, cursor: String(from + rows.length), hasMore: from + rows.length < all.length });
+    }
     m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/fans\/spend$/);
+    if (m) stats.spendCalls++, (stats.spendMaxIds = Math.max(stats.spendMaxIds, (url.searchParams.get("ids") ?? "").split(",").filter(Boolean).length));
     if (m) return json(200, { fans: (url.searchParams.get("ids") ?? "").split(",").filter(Boolean).map((id) => ({ fanId: Number(id), username: `fan${id}`, available: true, total: spend.get(Number(id)) ?? 0, subscriptions: 0, tips: 0, messages: 0, posts: 0, streams: 0 })) });
     m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/fans$/);
+    if (m && !url.searchParams.get("query")) {
+      stats.rosterCalls++;
+      const from = Number(url.searchParams.get("cursor") ?? 0);
+      const take = Math.max(1, Number(url.searchParams.get("pages") ?? 1)) * 10;
+      const rows = Array.from({ length: Math.max(0, Math.min(stats.rosterSize - from, take)) }, (_, i) => {
+        const n = from + i;
+        return { id: 7000 + n, username: `roster${n}`, name: `Roster &amp; ${n}`, avatar: null, subscribedAt: new Date(Date.now() - (n + 1) * 864000000 / 10).toISOString(), subscriptionExpiresAt: new Date(Date.now() + (n % 3 === 0 ? -1 : 1) * 86400000).toISOString() };
+      });
+      return json(200, { fans: rows, cursor: String(from + rows.length), hasMore: from + rows.length < stats.rosterSize });
+    }
     if (m) {
       const q = url.searchParams.get("query") ?? "";
       const id = Number(q.replace("fan", ""));

@@ -33,7 +33,10 @@ export function AuthForm({ mode, allowSignup, initialEmail = "", notice }: { mod
   const signup = mode === "signup";
   const [name, setName] = useState("");
   const [email, setEmail] = useState(initialEmail);
-  const [sentTo, setSentTo] = useState<string | null>(null); // set once the confirmation email is sent
+  const [sentTo, setSentTo] = useState<string | null>(null); // set once the confirmation email with the code is sent
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [resent, setResent] = useState(false);
   const [password, setPassword] = useState("");
   const [terms, setTerms] = useState(false);
   const [showPw, setShowPw] = useState(false);
@@ -87,7 +90,9 @@ export function AuthForm({ mode, allowSignup, initialEmail = "", notice }: { mod
       const r = await api<{ verify?: string }>("POST", `/api/auth/${mode}`, signup ? { name: name.trim(), email: clean, password, terms } : { email: clean, password });
       if (r.verify === "email_sent") {
         setBusy(false);
-        setSentTo(clean); // the account is created when the emailed link is opened
+        setSentTo(clean); // the account is created when the emailed code is entered
+        setCode("");
+        setCodeError(null);
         return;
       }
     } catch (err) {
@@ -104,18 +109,55 @@ export function AuthForm({ mode, allowSignup, initialEmail = "", notice }: { mod
   const entries = summary?.fields ? Object.entries(summary.fields).filter(([, v]) => v) : [];
   const describe = (name: keyof Fields, hint?: string) => [hint, errors[name] ? `e-${name}` : null].filter(Boolean).join(" ") || undefined;
 
+  async function onConfirm(e: FormEvent) {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(code)) return setCodeError("Enter the 6 digits from the email.");
+    setBusy(true);
+    setCodeError(null);
+    try {
+      await api("POST", "/api/auth/verify", { email: sentTo, code });
+    } catch (err) {
+      setBusy(false);
+      return setCodeError(err instanceof Error ? err.message : "Something went wrong.");
+    }
+    router.replace("/connection?welcome=1");
+  }
+
+  async function onResend() {
+    setBusy(true);
+    setCodeError(null);
+    try {
+      await api("POST", "/api/auth/signup", { name: name.trim(), email: sentTo, password, terms });
+      setResent(true);
+      setCode("");
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : "Something went wrong.");
+    }
+    setBusy(false);
+  }
+
   if (sentTo) {
     return (
-      <div className="auth-card" role="status">
-        <h2>Check your email</h2>
-        <p className="muted">We sent a confirmation link to <b>{sentTo}</b>. Open it to finish creating your account. The link works once and expires in 24 hours.</p>
-        <p className="muted">
-          Nothing there? Look in spam, or{" "}
-          <button type="button" className="linkish" disabled={busy} onClick={(e) => void onSubmit(e as unknown as FormEvent)}>send it again</button>
-          {" · "}
+      <form className="auth-card" noValidate aria-labelledby="otpTitle" onSubmit={onConfirm}>
+        <h2 id="otpTitle">Enter your code</h2>
+        <p className="muted">We emailed a 6-digit code to <b>{sentTo}</b>. It works once and expires in 15 minutes.</p>
+        <div className="field">
+          <label htmlFor="a-code">Confirmation code</label>
+          <input
+            id="a-code" name="code" className="otp" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" autoFocus
+            value={code} aria-invalid={!!codeError} aria-describedby={codeError ? "e-code" : undefined}
+            onChange={(e) => { setCode(e.target.value.replace(/\D/g, "").slice(0, 6)); setCodeError(null); }}
+          />
+          <div className="field-err" id="e-code" role="alert" hidden={!codeError}>{codeError}</div>
+        </div>
+        <button className="primary block" type="submit" disabled={busy || code.length !== 6} aria-busy={busy}>{busy ? "Checking…" : "Confirm and create account"}</button>
+        <p className="muted" aria-live="polite">
+          {resent ? "A new code is on its way. " : "Nothing there? Look in spam, or "}
+          <button type="button" className="linkish" disabled={busy} onClick={() => void onResend()}>send a new code</button>
+          {" or "}
           <button type="button" className="linkish" onClick={() => setSentTo(null)}>use a different email</button>
         </p>
-      </div>
+      </form>
     );
   }
 
@@ -127,8 +169,8 @@ export function AuthForm({ mode, allowSignup, initialEmail = "", notice }: { mod
           <button type="button" aria-pressed={signup} className={signup ? "active" : ""} onClick={() => switchTo("signup")}>Create account</button>
         </div>
       )}
-      <h2 id="authTitle">{signup ? "Create your account" : "Welcome back"}</h2>
-      <p className="muted">{signup ? "It takes a minute. We will email you a link to confirm your address, then you connect your OFMAPI key." : "Log in to see your inbox."}</p>
+      <h2 id="authTitle">{signup ? "Create your account" : "Log in"}</h2>
+      <p className="muted">{signup ? "It takes a minute. We will email you a 6-digit code to confirm your address, then you connect your OFMAPI key." : "Log in to see your inbox."}</p>
       {!allowSignup && <div className="note">Sign-ups are closed on this server. Ask the owner to create an account for you.</div>}
       {notice && <div className="note">{notice}</div>}
 
@@ -176,7 +218,10 @@ export function AuthForm({ mode, allowSignup, initialEmail = "", notice }: { mod
       </div>
 
       <div className="field">
-        <label htmlFor="a-password">Password</label>
+        <div className="label-row">
+          <label htmlFor="a-password">Password</label>
+          {!signup && <button type="button" className="linkish" onClick={() => router.push(`/forgot${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ""}`)}>Forgot password?</button>}
+        </div>
         <div className="pw">
           <input
             id="a-password" name="password" type={showPw ? "text" : "password"} autoComplete={signup ? "new-password" : "current-password"}

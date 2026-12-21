@@ -8,7 +8,7 @@ export default function ExpiredFansPage() {
   const { me } = useSession();
   return (
     <div className="creator">
-      <h2>Expired fans</h2>
+      <h2>Expired Fans</h2>
       <p className="muted">Win back expired fans automatically. Review each creator&apos;s status and open their settings.</p>
       <FlashNote />
       <div className="note">Win-back messages are not switched on yet, so there is nothing to configure.</div>

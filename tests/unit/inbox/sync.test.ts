@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { startFakeOfmapi } from "../../support/fakeofmapi.ts";
 import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
 
-// 12 conversations, newest first: 5 inside the 90-day window, then 7 older. The fake serves 3 per inbox page.
+// 12 conversations, newest first (their age in days: the import reads all of them, old ones too). The fake serves 3 per inbox page.
 const AGES = [1, 3, 10, 40, 80, 100, 120, 200, 300, 400, 500, 600];
 const pg = await startTestDb();
 const fake = await startFakeOfmapi(AGES);
@@ -35,14 +35,15 @@ const counts = async () => ({
   messages: (await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM messages WHERE account_id = ?", [ACCT]))!.n,
 });
 
-test("a new account imports the last 90 days by itself and stops after two pages with nothing in the window", async () => {
+test("a new account imports every conversation by itself, to the last inbox page", async () => {
   assert.equal((await state()).sync_status, "running");
   await inbox.runSyncSteps();
   const a = await state();
-  assert.deepEqual([a.sync_status, a.sync_chats, a.sync_messages], ["done", 5, 10]); // 5 conversations in the window, 2 messages each
-  assert.deepEqual(await counts(), { fans: 5, messages: 10 }); // none of the 7 older conversations
-  assert.equal(fake.stats.inbox, 4); // pages: [1,3,10] [40,80,100] [120,200,300] [400,500,600] -> two old pages in a row ends it
-  assert.equal(fake.stats.conversation, 5);
+  assert.deepEqual([a.sync_status, a.sync_chats, a.sync_messages], ["done", 12, 24]); // all 12 conversations, 2 messages each
+  assert.deepEqual(await counts(), { fans: 12, messages: 24 });
+  assert.equal(fake.stats.inbox, 4); // pages: [1,3,10] [40,80,100] [120,200,300] [400,500,600] -> the last page ends it
+  assert.equal(fake.stats.conversation, 12);
+  assert.equal((await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM fans WHERE account_id = ? AND history_done", [ACCT]))!.n, 12); // each chat was read to its first message
   assert.equal(a.sync_lease_until, null);
 });
 
@@ -51,7 +52,7 @@ test("running it again skips every conversation whose latest message is already 
   fake.stats.conversation = 0;
   await inbox.runSyncSteps();
   assert.equal(fake.stats.conversation, 0); // nothing new: not one conversation was read again
-  assert.deepEqual(await counts(), { fans: 5, messages: 10 });
+  assert.deepEqual(await counts(), { fans: 12, messages: 24 });
   assert.equal((await state()).sync_status, "done");
 });
 
@@ -67,7 +68,7 @@ test("it continues from the saved cursor, not from the start", async () => {
   await accounts.startAccountSync(ACCT);
   await db.run("UPDATE accounts SET sync_cursor = '3' WHERE account_id = ?", [ACCT]); // as if a step had stopped after the first page
   await inbox.runSyncSteps();
-  assert.deepEqual(await counts(), { fans: 2, messages: 4 }); // only the window conversations after the cursor (40 and 80 days old)
+  assert.deepEqual(await counts(), { fans: 9, messages: 18 }); // only the conversations after the cursor (the first page of 3 is not read)
 });
 
 test("a failed step keeps the import running, remembers why, and nobody else takes it until the retry time", async () => {
@@ -95,7 +96,11 @@ test("a rate limit (429) on a conversation stops the step to be retried later, i
   const a = await state();
   assert.equal(a.sync_status, "running");
   assert.match(a.sync_error ?? "", /slow down/);
+  assert.ok(a.import_paused_until! > Date.now(), "OnlyFans said too many requests: the import is paused (10 minutes the first time)");
+  assert.match(a.import_pause_reason ?? "", /too many requests/);
+  await inbox.runSyncSteps(); // paused: nobody takes it, nothing is asked of OnlyFans
   fake.stats.rateLimitConversation = false;
+  await accounts.resumeImport(ACCT); // the owner resumes it (or the pause ends by itself)
 });
 
 const mediaOf = async (messageOfId: number) => {
@@ -294,4 +299,16 @@ test("removing the key deletes the fans and messages of the account", async () =
   assert.deepEqual(await counts(), { fans: 0, messages: 0 });
   await accounts.deleteAccountsOfUser(user.id);
   assert.equal(await accounts.getAccount(ACCT), undefined);
+});
+
+test("resuming a paused import starts it again: a pause leaves it 'failed', which nothing restarts by itself", async () => {
+  const id = "acct_resume1";
+  await accounts.insertAccount(id, user.id, "resume", "Resume", "{}");
+  const get = async () => (await accounts.getAccount(id))!;
+  await inbox.setImportPaused(await get(), true);
+  await accounts.recordSyncError(id, "OFMAPI error: Paused by you.", null); // what the step records when it meets the pause
+  assert.equal((await get()).sync_status, "failed");
+  await inbox.setImportPaused(await get(), false);
+  const a = await get();
+  assert.deepEqual([a.sync_status, a.sync_error, a.import_paused_until], ["running", null, null]);
 });

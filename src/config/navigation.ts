@@ -5,5 +5,6 @@ export const TABS = [
   { href: "/creator", label: "Creator" },
   { href: "/communications", label: "Communications" },
   { href: "/assistant", label: AI_NAME },
+  { href: "/team", label: "Team" },
   { href: "/connection", label: "Connection" },
 ] as const;

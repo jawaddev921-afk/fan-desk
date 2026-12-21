@@ -3,12 +3,14 @@ import "server-only";
 import { bus } from "../../lib/events.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { HttpError } from "../../lib/http.ts";
-import { apiFor } from "../accounts/service.ts";
+import { apiFor, pauseAuto, recordEvent } from "../accounts/service.ts";
 import { apiMessage } from "../../lib/integrations/ofmapi.ts";
-import { claimPolls, claimRunningSyncs, getAccount, recordSyncError, requestPoll, saveSyncProgress, setAccountNote, startAccountSync, type Account } from "../accounts/queries.ts";
+import { claimPayments, deleteOldAlerts, claimPolls, claimRosters, claimRunningSyncs, getAccount, recordPaymentError, recordRosterError, recordSyncError, savePaymentProgress, startDuePayments, requestPoll, saveRosterProgress, saveSyncProgress, setAccountNote, startAccountSync, startDueRosters, startRoster, pauseImport, resumeImport, type Account } from "../accounts/queries.ts";
 import { rateLimit } from "../auth/service.ts";
+import { readMessage } from "./schema.ts";
+import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { addMessage, deleteAccountFans, deleteOldEvents, deleteOldMessages, getFan, clearMediaPending, getStoredMedia, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, saveScore, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -60,7 +62,7 @@ async function importHistoryMessage(
   fan: { id: string; username?: string | null; name?: string | null },
   direction: "in" | "out",
   text: string,
-  opts: { ofId?: string | null; createdAt?: number; media?: StoredMedia[] },
+  opts: { ofId?: string | null; createdAt?: number; media?: StoredMedia[]; price?: number; opened?: boolean },
 ): Promise<boolean> {
   await upsertFan(account.account_id, fan.id, { username: fan.username, name: fan.name });
   return addMessage(account.account_id, fan.id, direction, direction === "in" ? "fan" : "human", text, opts);
@@ -105,19 +107,22 @@ export async function rescore(accountId: string, fanId: string, now = Date.now()
 }
 
 // ---- sync: the first import runs in the background
-// A new account starts an import of the last SYNC_WINDOW_DAYS days (accounts/queries.ts marks it 'running'). The worker (a loop locally,
+// A new account starts an import of every chat with all its messages (accounts/queries.ts marks it 'running'). The worker (a loop locally,
 // the cron on Vercel) calls runSyncSteps: each step reads inbox pages for up to STEP_BUDGET_MS and saves where it is (cursor and counters),
-// so the import can stop and continue and no request has to wait for it. Inbox pages come newest first; the import ends after two pages
-// with nothing inside the window. Per conversation it reads up to MESSAGE_PAGES_PER_CHAT pages (about 10 messages each, newest first),
-// and skips a conversation whose latest message we already store. One slow or failed call skips that conversation, never the import.
-export const SYNC_WINDOW_DAYS = 90;
-const WINDOW_MS = SYNC_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+// so the import can stop and continue and no request has to wait for it. Inbox pages come newest first; the import ends at the last page.
+// A conversation is read to its first message (about 3 messages per call, newest first); where it stopped is kept per fan (fans.history_cursor), so a
+// long chat can span several steps, and a chat whose history is complete and whose latest message we store is skipped. One failed call skips that conversation, never the import.
 const STEP_BUDGET_MS = 120_000;
 const LEASE_MS = STEP_BUDGET_MS + 120_000; // a step holds the import this long; it ends well before
 const SYNC_COOLDOWN_MS = 20_000;
+const SYNC_AGAIN_MS = 30 * 60_000; // an import that finished starts again for unread chats after this
 const FRESH_MS = 6 * 60 * 60 * 1000; // only a fresh, newly-seen last message wakes the AI
-const MAX_CHATS = 3000;
-const MESSAGE_PAGES_PER_CHAT = 3;
+const MAX_CHATS = 50_000;
+const MESSAGE_PAGES_PER_CHAT = 3; // the live poll reads only the newest pages of a changed chat
+const PAGES_PER_VISIT = 100; // a chat is read this many pages (about 300 messages) at a time: short chats finish first, a long one goes on in the next round
+const HISTORY_RETRY_MS = 10 * 60_000; // a chat that returned nothing is tried again after this
+const HISTORY_PHASE = "history"; // sync_cursor once the inbox was walked: the chats still not read to their first message are read from our own list, smallest first
+const HISTORY_MAX_PAGES = 1000; // a safety stop for one chat in the full import (about 3000 messages)
 const RETRY_MS = 60_000;
 const GIVE_UP_AFTER_MS = 6 * 60 * 60 * 1000;
 
@@ -149,10 +154,122 @@ function textOf(m: any): string {
 export async function requestSync(account: Account): Promise<void> {
   await rateLimit(`sync:${account.account_id}`, 1, SYNC_COOLDOWN_MS, `Please wait ${SYNC_COOLDOWN_MS / 1000}s before syncing again.`);
   await startAccountSync(account.account_id);
+  if (account.roster_status !== "done") await startRoster(account.account_id); // a roster that is read is refreshed once a day by the worker (startDueRosters), not by every press
+}
+
+// ---- the roster: every subscriber of the account (not only the ones who wrote)
+// One request reads ROSTER_PAGES pages (10 fans each); a step is one request and the next one waits ROSTER_PACE_MS, so an account reads at most about
+// 12 requests a minute, well under the provider's limit and leaving room for the chats. A roster of 18,000 fans takes about half an hour, 250,000 about seven hours.
+const ROSTER_PAGES = 5;
+const ROSTER_PACE_MS = 5_000;
+const ROSTER_MAX = 1_000_000;
+const rosterStamp = (v: unknown): number | null => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
+
+/** One round for the worker: starts the rosters that are due, then reads one request of every running roster nobody else is working on. `paceMs` is how long a roster rests between requests; `budgetMs` keeps reading for that long. */
+export async function runRosterSteps(opts: { paceMs?: number; budgetMs?: number } = {}): Promise<void> {
+  const paceMs = opts.paceMs ?? ROSTER_PACE_MS;
+  const until = Date.now() + (opts.budgetMs ?? 0); // the cron calls once a minute: it keeps reading, one paced request after another, for this long
+  await startDueRosters();
+  do {
+    const claimed = await claimRosters(LEASE_MS);
+    for (const account of claimed) {
+      try {
+        await rosterStep(account, paceMs);
+      } catch (err) {
+        const giveUp = Date.now() - (account.roster_updated_at ?? Date.now()) > GIVE_UP_AFTER_MS && account.roster_count === 0;
+        await recordRosterError(account.account_id, err instanceof Error ? err.message : String(err), giveUp ? null : RETRY_MS);
+      }
+    }
+    if (!claimed.length || Date.now() + paceMs >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, paceMs));
+  } while (Date.now() < until);
+}
+
+// ---- the payment ledger: every tip and purchase of the account, whoever the fan is
+// One request reads PAY_PAGES pages (10 payments each), newest first, and the next waits the pace. After the first full walk, a later walk stops at the first page it already knows.
+const PAY_PAGES = 5;
+const PAY_PACE_MS = 5_000;
+const payStamp = (v: unknown): number | null => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
+
+/** One round for the worker: starts the ledgers that are due, then reads one request of every running ledger nobody else is working on (not while the chats are imported). */
+export async function runPaymentSteps(opts: { paceMs?: number; budgetMs?: number } = {}): Promise<void> {
+  const paceMs = opts.paceMs ?? PAY_PACE_MS;
+  const until = Date.now() + (opts.budgetMs ?? 0);
+  await startDuePayments();
+  do {
+    const claimed = await claimPayments(LEASE_MS);
+    for (const account of claimed) {
+      try {
+        await paymentStep(account, paceMs);
+      } catch (err) {
+        const giveUp = (err instanceof HttpError && err.status === 403) || (Date.now() - (account.pay_updated_at ?? Date.now()) > GIVE_UP_AFTER_MS && account.pay_count === 0); // a 403 never gets better by waiting a minute
+        await recordPaymentError(account.account_id, err instanceof Error ? err.message : String(err), giveUp ? null : RETRY_MS);
+      }
+    }
+    if (!claimed.length || Date.now() + paceMs >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, paceMs));
+  } while (Date.now() < until);
+}
+
+async function paymentStep(account: Account, paceMs: number): Promise<void> {
+  const api = await apiFor(account.user_id, "import");
+  const r = await api.transactions(account.account_id, account.pay_cursor ?? undefined, PAY_PAGES);
+  if (!r.ok) throw new HttpError(r.status === 403 ? 403 : 502, `OFMAPI error: ${apiMessage(r)}`); // 403: the account is not a creator, so it has no ledger
+  const list: any[] = Array.isArray(r.body?.transactions) ? r.body.transactions : [];
+  const rows = list.flatMap((t) => {
+    const at = payStamp(t?.createdAt);
+    const amount = Number(t?.amount);
+    if (!t?.id || !isFanId(t?.user?.id) || at == null || !Number.isFinite(amount)) return []; // a payment with no fan (or no date) is not ours to show
+    return [{ id: String(t.id), fanId: String(t.user.id), type: typeof t.type === "string" ? t.type : "other", amount, net: Number.isFinite(Number(t.netAmount)) ? Number(t.netAmount) : null, fee: Number.isFinite(Number(t.fee)) ? Number(t.fee) : null, status: typeof t.status === "string" ? t.status : null, description: typeof t.description === "string" ? htmlToText(t.description).slice(0, 200) : null, createdAt: at }];
+  });
+  const changed = await upsertPayments(account.account_id, rows);
+  const cursor = r.body?.cursor != null ? String(r.body.cursor) : null;
+  const known = account.pay_full_at != null && list.length > 0 && changed === 0; // a page we already have, after a whole walk was done once: the older ones are stored too
+  const finished = !list.length || !r.body?.hasMore || cursor == null || known;
+  await savePaymentProgress(account.account_id, { cursor: finished ? null : cursor, added: changed, status: finished ? "done" : "running", paceMs });
+}
+
+async function rosterStep(account: Account, paceMs: number): Promise<void> {
+  const api = await apiFor(account.user_id, "import");
+  let total = account.roster_total;
+  if (total == null) { // how many fans there are (OnlyFans' own "Fans" list): only for the progress, so a failure here does not matter
+    const lists = await api.lists(account.account_id).catch(() => null);
+    const size = lists?.ok && Array.isArray(lists.body?.lists) ? lists.body.lists.find((l: any) => l?.type === "fans")?.usersCount : null;
+    total = typeof size === "number" ? size : null;
+  }
+  const r = await api.fansList(account.account_id, account.roster_cursor ?? undefined, ROSTER_PAGES);
+  if (!r.ok) throw new HttpError(502, `OFMAPI error: ${apiMessage(r)}`);
+  const fans: any[] = Array.isArray(r.body?.fans) ? r.body.fans : [];
+  await upsertRoster(account.account_id, fans.filter((f) => isFanId(f?.id)).map((f) => ({ id: String(f.id), username: f.username ? String(f.username) : null, name: f.name ? htmlToText(String(f.name)) : null, avatar: typeof f.avatar === "string" ? f.avatar : null, subscribedAt: rosterStamp(f.subscribedAt), expiresAt: rosterStamp(f.subscriptionExpiresAt) })));
+  const count = account.roster_count + fans.length;
+  const cursor = r.body?.cursor != null ? String(r.body.cursor) : null;
+  const finished = !fans.length || !r.body?.hasMore || cursor == null || count >= ROSTER_MAX;
+  await saveRosterProgress(account.account_id, { cursor, count, total, status: finished ? "done" : "running", paceMs });
+}
+
+/** The owner stops the background import of this account (it reads nothing from OnlyFans until resumed) or lets it go on, and forgets the strikes. */
+export async function setImportPaused(account: Account, paused: boolean): Promise<void> {
+  if (paused) await pauseImport(account.account_id);
+  else {
+    await resumeImport(account.account_id);
+    if (account.sync_status === "failed") await startAccountSync(account.account_id); // a pause leaves the chat import "failed", and only a finished import starts again by itself
+  }
+}
+
+// ---- handing a chat to a chatter
+/** What a chatter needs to pick a chat up: the fan, what he spent, why a person had to take it (when Jazz or a tip sent it to a person) and his last words. */
+export async function handoffSummary(accountId: string, fan: Fan): Promise<string> {
+  const label = fan.nickname || fan.name || fan.username || fan.fan_id;
+  const last = (await recentMessages(accountId, fan.fan_id, 12)).filter((m) => m.direction === "in" && m.text.trim()).at(-1);
+  const why = fan.mode === "human" && fan.handoff_reason ? ` Why a person: ${fan.handoff_reason}.` : "";
+  const spend = fan.total_spend > 0 ? ` Spent $${Math.round(fan.total_spend)}.` : "";
+  const said = last ? ` Last from him: "${last.text.trim().slice(0, 140)}"` : "";
+  return `${label}.${spend}${why}${said}`;
 }
 
 /** One round for the worker: continue every running import that nobody else is working on. */
 export async function runSyncSteps(): Promise<void> {
+  for (const { account_id } of await accountsWithUnreadChats(SYNC_AGAIN_MS)) await startAccountSync(account_id); // chats not read to their first message yet: no button to press
   for (const account of await claimRunningSyncs(LEASE_MS)) {
     try {
       await syncStep(account);
@@ -164,43 +281,73 @@ export async function runSyncSteps(): Promise<void> {
 }
 
 async function syncStep(account: Account): Promise<void> {
-  const api = await apiFor(account.user_id);
-  const cutoff = Date.now() - WINDOW_MS;
+  const api = await apiFor(account.user_id, "import");
   const startedAt = Date.now();
   let cursor = account.sync_cursor;
   let chats = account.sync_chats;
   let messages = account.sync_messages;
-  let oldPages = account.sync_old_pages;
+  if (cursor === HISTORY_PHASE) return historyRounds(api, account, startedAt, chats, messages);
 
   while (Date.now() - startedAt < STEP_BUDGET_MS) {
     const r = await api.inbox(account.account_id, cursor ?? undefined);
     if (!r.ok) throw new HttpError(502, `OFMAPI error: ${apiMessage(r)}`);
     const page: any[] = Array.isArray(r.body?.conversations) ? r.body.conversations : [];
-    let inWindow = 0;
+    const pageCursor = cursor;
+    const [chatsBefore, messagesBefore] = [chats, messages];
     for (const chat of page) {
       const fan = fanOf(chat);
-      if (!fan || !(Date.parse(chat.lastMessageTime ?? "") >= cutoff)) continue; // older than the window
-      inWindow++;
+      if (!fan) continue;
+      const read = await readConversation(api, account, fan, chat, { deadline: startedAt + STEP_BUDGET_MS, maxPages: PAGES_PER_VISIT });
+      if (!read.finished) {
+        // out of time in the middle of a long chat: the next step starts at this page again (finished chats are skipped, this one goes on where it stopped)
+        await saveSyncProgress(account.account_id, { cursor: pageCursor, chats: chatsBefore, messages: messagesBefore + read.imported, oldPages: 0, status: "running" });
+        return;
+      }
       chats++;
-      messages += await readConversation(api, account, fan, chat, cutoff);
+      messages += read.imported;
     }
-    oldPages = inWindow === 0 ? oldPages + 1 : 0;
     cursor = r.body?.cursor != null ? String(r.body.cursor) : null;
-    const finished = !page.length || !r.body?.hasMore || cursor == null || oldPages >= 2 || chats >= MAX_CHATS;
-    await saveSyncProgress(account.account_id, { cursor, chats, messages, oldPages, status: finished ? "done" : "running" });
-    if (finished) return;
+    const finished = !page.length || !r.body?.hasMore || cursor == null || chats >= MAX_CHATS;
+    if (finished) return historyRounds(api, account, startedAt, chats, messages); // the inbox is walked: now the chats that were only read in part
+    await saveSyncProgress(account.account_id, { cursor, chats, messages, oldPages: 0, status: "running" });
   }
 }
 
-/** Stores one conversation's latest messages (both directions). Returns how many were new. */
-async function readConversation(api: Awaited<ReturnType<typeof apiFor>>, account: Account, fan: { id: string; username?: string | null; name?: string | null }, chat: any, cutoff: number): Promise<number> {
+/** The second part of the import: chats not read to their first message, fewest stored messages first, each for PAGES_PER_VISIT pages at a time. Nothing is skipped; long chats come last. */
+async function historyRounds(api: Awaited<ReturnType<typeof apiFor>>, account: Account, startedAt: number, chats: number, messages: number): Promise<void> {
+  while (Date.now() - startedAt < STEP_BUDGET_MS) {
+    const next = await nextUnreadChat(account.account_id, Date.now() - HISTORY_RETRY_MS);
+    if (!next) {
+      await saveSyncProgress(account.account_id, { cursor: null, chats, messages, oldPages: 0, status: "done" });
+      return;
+    }
+    const read = await readConversation(api, account, { id: next.fan_id, username: next.username, name: next.name }, {}, { deadline: startedAt + STEP_BUDGET_MS, maxPages: PAGES_PER_VISIT });
+    if (read.pages === 0 && read.finished) await markHistoryTried(account.account_id, next.fan_id); // nothing came back: try it again later, the others go on
+    messages += read.imported;
+    await saveSyncProgress(account.account_id, { cursor: HISTORY_PHASE, chats, messages, oldPages: 0, status: "running" });
+  }
+}
+
+/**
+ * Stores one conversation's messages (both directions). The live poll reads only the newest pages; the sync (`deadline` given) reads the whole chat down to its first
+ * message, keeping where it stopped in fans.history_cursor. `finished` is false only when the deadline came first. `imported` = how many were new.
+ */
+async function readConversation(api: Awaited<ReturnType<typeof apiFor>>, account: Account, fan: { id: string; username?: string | null; name?: string | null }, chat: any, opts: { deadline?: number; maxPages?: number } = {}): Promise<{ imported: number; finished: boolean; pages: number }> {
   await upsertFan(account.account_id, fan.id, { username: fan.username, name: fan.name, avatarUrl: typeof chat.avatar === "string" ? chat.avatar : null });
-  if (chat.lastMessageId != null && (await hasCompleteMessage(account.account_id, String(chat.lastMessageId)))) return 0; // already up to date
+  const full = opts.deadline != null;
+  const history = full ? await fanHistory(account.account_id, fan.id) : null;
+  const upToDate = chat.lastMessageId != null && (await hasCompleteMessage(account.account_id, String(chat.lastMessageId)));
+  if (upToDate && (!full || history?.history_done)) return { imported: 0, finished: true, pages: 0 }; // already up to date
 
   let imported = 0;
+  let finished = true;
+  let pages = 0;
   const newIds = new Set<string>();
-  let cursor: string | undefined;
-  for (let p = 0; p < MESSAGE_PAGES_PER_CHAT; p++) {
+  let cursor: string | undefined = full && history?.history_cursor ? history.history_cursor : undefined;
+  const caughtUpBefore = full && !!history?.history_done; // read to the first message once: only its newest messages are missing, not its whole past
+  for (let p = 0; p < (full ? HISTORY_MAX_PAGES : MESSAGE_PAGES_PER_CHAT); p++) {
+    if (full && Date.now() > opts.deadline!) { finished = false; break; }
+    if (full && opts.maxPages != null && p >= opts.maxPages) break; // this visit is over: the cursor is saved, the chat goes on in a later round
     let r;
     try {
       r = await api.conversation(account.account_id, fan.id, cursor);
@@ -210,20 +357,30 @@ async function readConversation(api: Awaited<ReturnType<typeof apiFor>>, account
     if (r.status === 429) throw new HttpError(429, "OFMAPI asked to slow down"); // the step stops and is retried later
     if (!r.ok) break;
     const page: any[] = Array.isArray(r.body?.messages) ? r.body.messages : [];
-    if (!page.length) break;
-    let oldest = Infinity;
+    if (!page.length) {
+      if (full) await setFanHistory(account.account_id, fan.id, null, true); // an answer with no messages: nothing more to read
+      break;
+    }
+    pages++;
+    let fresh = 0; // messages of this page we did not have
     for (const m of page) {
       const at = Date.parse(m.createdAt ?? "");
-      if (Number.isFinite(at)) oldest = Math.min(oldest, at);
-      const isNew = await importHistoryMessage(account, fan, m.isFromMe ? "out" : "in", textOf(m), { ofId: String(m.id), createdAt: at || undefined, media: mediaOf(m) });
+      const isNew = await importHistoryMessage(account, fan, m.isFromMe ? "out" : "in", textOf(m), { ofId: String(m.id), createdAt: at || undefined, media: mediaOf(m), price: Number(m.price) || 0, opened: !!m.isOpened });
       if (isNew) {
         imported++;
+        fresh++;
         newIds.add(String(m.id));
       }
     }
     await clearMediaPending(account.account_id, page.map((m) => String(m.id)));
-    if (!r.body?.hasMore || r.body?.cursor == null || oldest < cutoff) break; // all of the window is read
-    cursor = String(r.body.cursor);
+    if (caughtUpBefore && fresh === 0) { // a page with nothing new in a chat that was read to the bottom before: caught up, the older pages are stored already (it would cost a call a page, hundreds for a long chat)
+      await setFanHistory(account.account_id, fan.id, null, true);
+      break;
+    }
+    const last = !r.body?.hasMore || r.body?.cursor == null;
+    cursor = last ? undefined : String(r.body.cursor);
+    if (full) await setFanHistory(account.account_id, fan.id, cursor ?? null, last);
+    if (last) break;
   }
   if (imported > 0) await rescore(account.account_id, fan.id);
 
@@ -234,7 +391,7 @@ async function readConversation(api: Awaited<ReturnType<typeof apiFor>>, account
     const fresh = Number.isFinite(created) && Date.now() - created < FRESH_MS && (chat.unreadCount > 0 || chat.isRead === false);
     if (fresh) await bus.emit("fan:message", account.account_id, fan.id, {});
   }
-  return imported;
+  return { imported, finished, pages };
 }
 
 // ---- one chat on demand: its newest messages and fresh media links, read when someone needs that chat
@@ -251,11 +408,11 @@ const giveUps = () => singleton("find-give-ups", () => new Map<string, number>()
 const refreshes = () => singleton("chat-refreshes", () => new Map<string, { at: number; running: Promise<number> | null }>());
 
 /** Reads the chat again: stores messages we do not have, and replaces the media links with fresh ones. `find` is the OnlyFans id of an older message to look for. `skipped` means it was refreshed a moment ago. */
-export async function refreshConversation(account: Account, fanId: string, opts: { find?: string } = {}): Promise<{ imported: number; skipped: boolean }> {
+export async function refreshConversation(account: Account, fanId: string, opts: { find?: string; cooldownMs?: number } = {}): Promise<{ imported: number; skipped: boolean }> {
   const key = `${account.account_id}:${fanId}:${opts.find ? "find" : "newest"}`;
   const state = refreshes().get(key);
   if (state?.running) return { imported: await state.running, skipped: false };
-  if (state && Date.now() - state.at < REFRESH_COOLDOWN_MS) return { imported: 0, skipped: true };
+  if (state && Date.now() - state.at < (opts.cooldownMs ?? REFRESH_COOLDOWN_MS)) return { imported: 0, skipped: true };
   const entry: { at: number; running: Promise<number> | null } = { at: Date.now(), running: null };
   entry.running = (async () => {
     const fan = await getFan(account.account_id, fanId);
@@ -275,7 +432,7 @@ export async function refreshConversation(account: Account, fanId: string, opts:
         if (opts.find && String(m.id) === opts.find) found = true;
         const media = mediaOf(m);
         const at = Date.parse(m.createdAt ?? "");
-        const isNew = await importHistoryMessage(account, { id: fanId, username: fan.username, name: fan.name }, m.isFromMe ? "out" : "in", textOf(m), { ofId: String(m.id), createdAt: at || undefined, media });
+        const isNew = await importHistoryMessage(account, { id: fanId, username: fan.username, name: fan.name }, m.isFromMe ? "out" : "in", textOf(m), { ofId: String(m.id), createdAt: at || undefined, media, price: Number(m.price) || 0, opened: !!m.isOpened });
         if (isNew) imported++;
         else if (media.length) await setMessageMedia(account.account_id, String(m.id), media); // the links we stored may be dead: replace them
       }
@@ -373,7 +530,6 @@ export async function runInboxPolls(): Promise<void> {
 
 async function pollInbox(account: Account): Promise<void> {
   const api = await apiFor(account.user_id);
-  const cutoff = Date.now() - WINDOW_MS;
   let cursor: string | undefined;
   for (let page = 0; page < POLL_MAX_PAGES; page++) {
     const r = await api.inbox(account.account_id, cursor);
@@ -382,10 +538,10 @@ async function pollInbox(account: Account): Promise<void> {
     let changed = 0;
     for (const chat of chats) {
       const fan = fanOf(chat);
-      if (!fan || !(Date.parse(chat.lastMessageTime ?? "") >= cutoff)) continue;
+      if (!fan) continue;
       if (chat.lastMessageId != null && (await hasCompleteMessage(account.account_id, String(chat.lastMessageId)))) continue; // nothing new here
       changed++;
-      await readConversation(api, account, fan, chat, cutoff);
+      await readConversation(api, account, fan, chat);
     }
     if (changed === 0 || !r.body?.hasMore || r.body?.cursor == null) return; // a page with nothing new: everything below it is older
     cursor = String(r.body.cursor);
@@ -474,6 +630,26 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
 
     case "accounts.session_expired":
       await setAccountNote(accountId, "OnlyFans reported: session expired. Reconnect this account in OFMAPI.");
+      if (account.send_mode === "auto") await pauseAuto(accountId, "OnlyFans reported the session expired. Reconnect the account, then resume.", null);
+      await recordEvent(account.user_id, null, "account.session_expired", "OnlyFans session expired: reconnect this account in OFMAPI", { accountId, severity: "critical" });
+      break;
+
+    case "posts.liked": {
+      // shortcut: the payload fields are guessed from the other events (a real posts.liked delivery has not been captured); the payload is logged until one is.
+      console.info("webhook posts.liked", JSON.stringify(p).slice(0, 1500));
+      const who = p.fan ?? p.user ?? p.liked_by ?? {};
+      const fanId = who.id ?? p.user_id ?? p.from_user_id;
+      if (!isFanId(fanId)) break;
+      await upsertFan(accountId, String(fanId), { username: who.username, name: who.name });
+      await bus.emit("fan:liked", accountId, String(fanId));
+      break;
+    }
+
+    case "posts.created":
+    case "stories.created":
+      // The payload is logged to learn its fields (nothing in it is used yet: only that she posted). shortcut: remove the log once they are known.
+      console.info(`webhook ${event}`, JSON.stringify(p).slice(0, 1500));
+      await bus.emit("account:posted", accountId, event === "posts.created" ? "post" : "story");
       break;
 
     default:
@@ -483,12 +659,12 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
 
 // ---- retention: what we keep (ADR-0004)
 const EVENT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const MESSAGE_KEEP_MS = 365 * 24 * 60 * 60 * 1000;
 
-/** Nightly clean-up: webhook ids (only needed to ignore duplicate deliveries) after 30 days, messages after 12 months. */
+/** Nightly clean-up: webhook ids (only needed to ignore duplicate deliveries) after 30 days. Messages are kept (the whole history is imported). */
 export async function purgeOldData(now = Date.now()): Promise<void> {
   await deleteOldEvents(now - EVENT_KEEP_MS);
-  await deleteOldMessages(now - MESSAGE_KEEP_MS);
+  await deleteOldAlerts(now - 30 * 24 * 60 * 60 * 1000); // alerts about waiting chats are kept for a month
+  await deleteOldPresence(now - 60 * 60 * 1000);
 }
 
 // ---- fan id from a URL
@@ -496,4 +672,21 @@ export async function purgeOldData(now = Date.now()): Promise<void> {
 export function requireFanId(raw: string | undefined): string {
   if (!isFanId(raw)) throw new HttpError(404, "Not found");
   return String(raw);
+}
+
+// ---- the bell: what happened in this account
+const NEW_SUBSCRIBER_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Sales and tips, new subscribers and the chats a person took over, newest first. */
+export async function notificationsOf(accountId: string): Promise<NotificationView[]> {
+  const { paid, subs, handed } = await notificationRows(accountId);
+  const out: NotificationView[] = [];
+  for (const p of paid) {
+    const note = readMessage(p.text);
+    if (p.direction === "out") out.push({ id: `m${p.id}`, kind: "sale", title: `$${Number(p.price).toFixed(0)} Sale`, line: `${p.who} paid $${Number(p.price).toFixed(2)}`, at: p.at, fanId: p.fan_id, name: p.who });
+    else if (note.kind === "tip" && note.amount != null) out.push({ id: `m${p.id}`, kind: "tip", title: `$${note.amount.toFixed(0)} Tip`, line: `${p.who} paid $${note.amount.toFixed(2)}`, at: p.at, fanId: p.fan_id, name: p.who });
+  }
+  for (const s of subs) if (Date.now() - s.at < NEW_SUBSCRIBER_MS) out.push({ id: `s${s.fan_id}`, kind: "subscriber", title: "New subscriber", line: `${s.who} just subscribed`, at: s.at, fanId: s.fan_id, name: s.who });
+  for (const h of handed) out.push({ id: `h${h.fan_id}`, kind: "escalation", title: `${h.who} escalated`, line: h.reason, at: h.at, fanId: h.fan_id, name: h.who });
+  return out.sort((a, b) => b.at - a.at).slice(0, 150);
 }

@@ -9,6 +9,7 @@ import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx"
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { FanListDetail } from "@/features/creator/components/FanListDetail.tsx";
 import { ImportFromOnlyFans } from "@/features/creator/components/FanLists.tsx";
+import { NewListDialog } from "@/features/creator/components/NewListDialog.tsx";
 import { useItems } from "@/features/creator/components/useItems.tsx";
 import { blankGroup, countRules } from "@/features/creator/schema.ts";
 import { enc } from "@/lib/client/api.ts";
@@ -20,10 +21,11 @@ type SortKey = "name" | "fans" | "updated";
 export function FanListsPage({ accountId }: { accountId: string }) {
   const { confirm } = useDialogs();
   const { items, save, remove, reload } = useItems(accountId, "fanlist", () => {});
-  const { call, run } = useSession();
+  const { call, run, setFlash } = useSession();
   const [search, setSearch] = useState("");
   const [cards, setCards] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [making, setMaking] = useState(false); // the New list dialog
   const [open, setOpen] = useState<{ id: number | null; name: string } | null>(null);
   const [picked, setPicked] = useState<number[]>([]);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
@@ -61,7 +63,7 @@ export function FanListsPage({ accountId }: { accountId: string }) {
         <label className="search-box"><SearchIcon /><input aria-label="Search lists" placeholder="Search lists" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
         <span className="view-toggle" role="group" aria-label="View"><button type="button" aria-pressed={cards} className={cards ? "on" : ""} aria-label="Cards" onClick={() => setCards(true)}><GridIcon /></button><button type="button" aria-pressed={!cards} className={cards ? "" : "on"} aria-label="List" onClick={() => setCards(false)}><ListIcon /></button></span>
         <button type="button" onClick={() => setImporting(true)}><UploadCloudIcon /> Import from OnlyFans</button>
-        <button type="button" className="primary" onClick={() => setOpen({ id: null, name: "All Fans" })}><PlusIcon /> New list</button>
+        <button type="button" className="primary" onClick={() => setMaking(true)}><PlusIcon /> New list</button>
         <AccountSelect />
       </div>
       <FlashNote />
@@ -86,6 +88,7 @@ export function FanListsPage({ accountId }: { accountId: string }) {
         </table>
       )}
       <Pager {...pager} />
+      {making && <NewListDialog accountId={accountId} onClose={() => setMaking(false)} onCreated={(l) => { void reload(); if (l.id !== null) setOpen({ id: l.id, name: l.name }); }} />}
       {importing && <ImportFromOnlyFans accountId={accountId} onClose={() => setImporting(false)} onImport={(n, l) => run(async () => { await call("POST", `/api/accounts/${enc(accountId)}/creator/lists/import`, { name: n, ofId: l.id }); await reload(); })} />}
     </>
   );

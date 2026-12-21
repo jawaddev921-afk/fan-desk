@@ -6,7 +6,7 @@ import { asksForFacts, isCustomRequest, flowKids, fanTurnsSince, isBotQuestion, 
 import type { Item } from "../types.ts";
 
 export type SimConfig = { creator: string; enabled: boolean; handleChats: boolean; bumpOn: boolean; adv: Advanced; targeting: Targeting; bumps: Item<"bump">[]; flows: Item<"flow">[]; scripts?: Item<"script">[]; products: Item<"product">[]; lists: Item<"fanlist">[] };
-export type SimFan = { name: string; spend: number; subscribedDays: number; tags: string[]; lists: number[] };
+export type SimFan = { name: string; spend: number; subscribedDays: number; tags: string[]; lists: number[]; test?: boolean }; // test: a fan of the creator's own, never muted as a flood
 export type Entry = { id: number; at: number; kind: "fan" | "jazz" | "draft" | "system"; text: string; tag?: string; price?: number; media?: number; items?: { id: string; type: string }[]; unlocked?: boolean; unsent?: boolean; note?: string; chatter?: boolean };
 type Turn = { from: "fan" | "creator"; text: string };
 export type Ask = { kind: "reply" | "followup" | "step"; turns: Turn[]; instruction?: string; run?: number };
@@ -62,7 +62,7 @@ export function fanTags(s: Sim): string[] {
   if (s.expired) out.push("Expired");
   if (s.renewOff && !s.expired) out.push("Renew Off");
   if (s.fan.spend > 0) out.push("Buyer");
-  else if (days >= 7 && s.entries.filter((e) => e.kind === "fan").length >= 3) out.push("Freeloader");
+  else if (days >= 7 && s.entries.filter((e) => e.kind === "fan").length >= 20) out.push("Freeloader"); // 7+ days, never paid, 20+ messages
   const lastFan = [...s.entries].reverse().find((e) => e.kind === "fan");
   if (s.fan.spend === 0 && lastFan && BUYING.test(lastFan.text)) out.push("Hot Lead");
   if (s.human && !s.paused && s.escalations.length) out.push("Urgent Priority");
@@ -144,6 +144,7 @@ function afterSend(s: Sim, cfg: SimConfig, nudge = true) {
 const FLOOD = { count: 6, within: 2 * MIN, calm: 10 * MIN };
 /** The fan wrote many messages in a short time, or the same thing again and again, with no reply from her in between. */
 function flooding(s: Sim): boolean {
+  if (s.fan.test) return false;
   const since = s.lastHerAt ?? 0;
   const fresh = s.entries.filter((e) => e.kind === "fan" && e.at > since);
   const recent = fresh.filter((e) => s.now - e.at <= FLOOD.within);
@@ -196,8 +197,9 @@ function startScripts(s: Sim, cfg: SimConfig, on: ScriptStart, text = ""): boole
   const sc = fits[0];
   if (!sc) return false;
   const running = activeScript(s);
-  // a script that only waits on a timer gives way to a script the fan's own words call for; any other running script keeps going
-  if (running && !running.waitingReply && (on === "keywords" || on === "content")) endScripts(s, `interrupted by "${sc.data.name}"`);
+  // a script that only waits on a timer gives way to a script the fan's own words call for; a payment is what the upsell script exists for, so it takes over from a script that is only waiting for an answer; any other running script keeps going
+  const buying = on === "buy" || on === "tip";
+  if (running && (buying ? running.script !== sc.id : !running.waitingReply && (on === "keywords" || on === "content"))) endScripts(s, `interrupted by "${sc.data.name}"`);
   else if (running) { sys(s, `Script "${sc.data.name}" not started: another script is running`); return false; }
   const why = verdict(s, cfg);
   if (why) { sys(s, `Script "${sc.data.name}" not started: ${why} (targeting)`); return false; }
@@ -438,6 +440,18 @@ function pump(s: Sim, cfg: SimConfig): Ask | null {
 }
 const copy = (sim: Sim): Sim => structuredClone(sim);
 
+/** A real fan's recent chat, shown first and handed to the writer as context. Nothing is scheduled from it (no reply, no bump, no nudge), so it triggers nothing; the creator's earlier lines show as a person's. */
+export function withHistory(sim: Sim, msgs: { from: "fan" | "creator"; text: string; at: number }[]): Sim {
+  const s = copy(sim);
+  for (const m of msgs) {
+    const at = Math.min(m.at, s.now);
+    s.entries.push({ id: s.seq++, at, kind: m.from === "fan" ? "fan" : "jazz", text: m.text, ...(m.from === "creator" ? { tag: "Earlier", chatter: true } : {}) });
+    if (m.from === "creator") s.lastHerAt = Math.max(s.lastHerAt ?? 0, at); else s.lastFanAt = Math.max(s.lastFanAt ?? 0, at); // so an old "hi" she already answered does not count toward a flood
+  }
+  return s;
+}
+
+
 export function advance(sim: Sim, cfg: SimConfig, ms: number): { sim: Sim; ask: Ask | null } {
   const s = copy(sim);
   s.target = Math.max(s.target, s.now) + ms;
@@ -453,6 +467,7 @@ export function deliver(sim: Sim, cfg: SimConfig, ask: Ask, a: Answer, autopilot
   const s = copy(sim);
   s.waiting = false;
   if (a.needsHuman) { escalate(s, a.reason || "the writer asked for help"); syncTags(s, cfg); return s; }
+  if (!a.reply.trim() && ask.instruction?.startsWith("The fan just paid")) a = { ...a, reply: "thank you so much babe \u{1F618}" }; // a payment is never left unanswered, even when the writer comes back empty
   if (!a.reply.trim() && ask.kind !== "step") { sys(s, "The writer wrote nothing (treated as spam)"); return s; }
   if (ask.kind === "step") {
     const run = (s.scriptRuns ?? []).find((r) => r.id === ask.run);
@@ -471,7 +486,11 @@ export function deliver(sim: Sim, cfg: SimConfig, ask: Ask, a: Answer, autopilot
     sendStep(s, cfg, run, sc, fill(sc.data.steps[run.step]!, s));
     return s;
   }
-  const named = cfg.products.find((p) => p.live && p.data.name.trim() && a.reply.toLowerCase().includes(p.data.name.trim().toLowerCase()));
+  // The product the reply offers. A thank-you for a payment names the thing he just bought ("love that you grabbed the Stories set!"): that is not the offer. Its offer is a product he has not been offered yet.
+  const mentioned = cfg.products.filter((p) => p.live && p.data.name.trim() && a.reply.toLowerCase().includes(p.data.name.trim().toLowerCase()));
+  const thanks = ask.instruction?.startsWith("The fan just paid") ?? false;
+  const next = thanks ? bestProduct(s, cfg) : undefined;
+  const named = thanks ? mentioned.find((p) => !s.sent.includes(`p:${p.id}`)) ?? (next && !s.sent.includes(`p:${next.id}`) ? next : undefined) : mentioned[0];
   if (named) s.sent.push(`p:${named.id}`);
   const offer = named ? { price: named.data.price || undefined, media: named.data.media.length || undefined, items: named.data.media.slice(0, 6), note: `Offer: ${named.data.name}` } : {};
   if (!autopilot) { say(s, "draft", a.reply, { tag: ask.kind === "followup" ? "Follow-up draft" : "Draft", ...offer }); return s; }

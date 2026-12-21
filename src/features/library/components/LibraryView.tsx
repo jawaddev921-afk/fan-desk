@@ -1,4 +1,5 @@
 "use client";
+import { MediaPeek } from "@/components/common/MediaPeek.tsx";
 import { Pager, usePaging } from "@/components/common/Pager.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
@@ -6,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { ChevronDownIcon, CopyIcon, DownloadIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, ImageIcon, MicIcon, MoreIcon, PlusIcon, SearchIcon, UserIcon, VideoIcon } from "@/components/common/icons.tsx";
 import { Select } from "@/components/common/Select.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
+import { can } from "@/features/accounts/types.ts";
 import { parseRows, renderMessage } from "../schema.ts";
 import type { LibraryMessage, LibraryView } from "../types.ts";
 
@@ -15,6 +17,7 @@ const blank = (folderId: number | null): Draft => ({ id: null, title: "", text: 
 export function LibraryScreen() {
   const { me, call, run } = useSession();
   const { confirm, prompt } = useDialogs();
+  const manage = can(me, "library.manage"); // without it the library is for using, not editing
   const [lib, setLib] = useState<LibraryView | null>(null);
   const [folder, setFolder] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
@@ -27,6 +30,12 @@ export function LibraryScreen() {
 
   const load = useCallback(() => run(async () => setLib(await call<LibraryView>("GET", "/api/library"))), [call, run]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { // the folder ⋮ menu closes on a click outside it or on Escape
+    const shut = (e: Event) => document.querySelectorAll<HTMLDetailsElement>("details.menu[open]").forEach((d) => { if (e.type === "keydown" ? (e as KeyboardEvent).key === "Escape" : !d.contains(e.target as Node)) d.open = false; });
+    document.addEventListener("pointerdown", shut);
+    document.addEventListener("keydown", shut);
+    return () => { document.removeEventListener("pointerdown", shut); document.removeEventListener("keydown", shut); };
+  }, []);
   const act = (fn: () => Promise<unknown>) => run(async () => { await fn(); await load(); });
 
   const shown = useMemo(() => {
@@ -70,26 +79,26 @@ export function LibraryScreen() {
     <>
     <details className="card personalize" open>
       <summary><ChevronDownIcon /> Personalize your messages with <code className="name-chip">{"{name}"}</code></summary>
-      <NameSettings key={`${lib.settings.fallbackName}${lib.settings.capitalize}`} s={lib.settings} onSave={saveSettings} />
+      <NameSettings key={`${lib.settings.fallbackName}${lib.settings.capitalize}`} s={lib.settings} onSave={saveSettings} readOnly={!manage} />
     </details>
     <div className="library">
       <aside className="lib-folders">
         <div className="muted">Folders</div>
         <button className={"folder-item" + (folder === "all" ? " active" : "")} onClick={() => setFolder("all")}><FolderOpenIcon /> All messages</button>
         {lib.folders.map((f) => <button key={f.id} className={"folder-item" + (folder === f.id ? " active" : "")} onClick={() => setFolder(f.id)}>{folder === f.id ? <FolderOpenIcon /> : <FolderIcon />} {f.name}</button>)}
-        <button className="folder-item add" onClick={addFolder}><FolderPlusIcon /> New folder</button>
+        {manage && <button className="folder-item add" onClick={addFolder}><FolderPlusIcon /> New folder</button>}
       </aside>
 
       <section className="lib-main">
         <div className="row lib-head"><h3 className="grow first">{current ? current.name : "All messages"}</h3>
-          {current && <details className="menu"><summary aria-label="Folder actions"><MoreIcon /></summary><button type="button" className="danger" onClick={() => void confirm(`Delete folder "${current.name}"? Its messages stay.`).then((ok) => void (ok && act(async () => { await call("DELETE", `/api/library/folders/${current.id}`); setFolder("all"); })))}>Delete folder</button></details>}</div>
+          {current && manage && <details className="menu"><summary aria-label="Folder actions"><MoreIcon /></summary><button type="button" className="danger" onClick={() => void confirm(`Delete folder "${current.name}"? Its messages stay.`).then((ok) => void (ok && act(async () => { await call("DELETE", `/api/library/folders/${current.id}`); setFolder("all"); })))}>Delete folder</button></details>}</div>
         <div className="row">
           <label className="search-box"><SearchIcon /><input aria-label="Search messages" placeholder="Search messages" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
           <label className="inline has-media">Has media <input type="checkbox" role="switch" checked={hasMedia} onChange={(e) => setHasMedia(e.target.checked)} /></label>
           <UserIcon /><Select ariaLabel="Creator" value={acct} onChange={setAcct} options={[{ value: "", label: "All creators" }, ...accounts.map((a) => ({ value: a.accountId, label: a.settings.name }))]} />
-          {picked.length > 0 && <button className="danger" onClick={() => void confirm(`Delete ${picked.length} messages?`).then((ok) => void (ok && act(async () => { for (const id of picked) await call("DELETE", `/api/library/messages/${id}`); setPicked([]); })))}>Delete ({picked.length})</button>}
-          <button onClick={() => setPasted("")}><DownloadIcon /> Import</button>
-          <button className="primary" onClick={() => setDraft(blank(folder === "all" ? null : folder))}><PlusIcon /> New Message</button>
+          {picked.length > 0 && manage && <button className="danger" onClick={() => void confirm(`Delete ${picked.length} messages?`).then((ok) => void (ok && act(async () => { for (const id of picked) await call("DELETE", `/api/library/messages/${id}`); setPicked([]); })))}>Delete ({picked.length})</button>}
+          {manage && <button onClick={() => setPasted("")}><DownloadIcon /> Import</button>}
+          {manage && <button className="primary" onClick={() => setDraft(blank(folder === "all" ? null : folder))}><PlusIcon /> New Message</button>}
         </div>
 
         {pasted !== null && (
@@ -134,13 +143,13 @@ export function LibraryScreen() {
                   <td><input type="checkbox" className="tbl-check" aria-label={`Select ${m.title}`} checked={picked.includes(m.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, m.id] : picked.filter((x) => x !== m.id))} /></td>
                   <td className="c-title">{m.title}</td>
                   <td className="lib-text" title={`Looks like: ${sample(m)}`}>{m.text}</td>
-                  <td>{m.media.length ? <span className="media-chip">{m.media[0]?.type === "video" ? <VideoIcon /> : m.media[0]?.type === "audio" ? <MicIcon /> : <ImageIcon />} {m.media.length}</span> : ""}</td>
+                  <td>{m.media.length ? <MediaPeek items={m.media} thumb={(id) => `/api/accounts/${encodeURIComponent(m.accountIds[0] ?? accounts[0]?.accountId ?? "")}/creator/vault-thumb?id=${encodeURIComponent(id)}`}><span className="media-chip">{m.media[0]?.type === "video" ? <VideoIcon /> : m.media[0]?.type === "audio" ? <MicIcon /> : <ImageIcon />} {m.media.length}</span></MediaPeek> : ""}</td>
                   <td className="c-num">{m.price > 0 ? m.price : ""}</td>
                   <td className="c-ai"><input type="checkbox" className="tbl-check" disabled checked={m.aiPricing} aria-label="AI Pricing" /></td>
                   <td>{m.accountIds.length ? m.accountIds.map((id) => <span className="chip" key={id}>{accountName(id)}</span>) : <span className="chip">All</span>}</td>
                   <td className="lib-actions">
-                    <button onClick={() => edit(m)}>Edit</button>
-                    <button className="danger" onClick={() => void confirm("Delete this message?").then((ok) => void (ok && act(() => call("DELETE", `/api/library/messages/${m.id}`))))}>Delete</button>
+                    {manage && <button onClick={() => edit(m)}>Edit</button>}
+                    {manage && <button className="danger" onClick={() => void confirm("Delete this message?").then((ok) => void (ok && act(() => call("DELETE", `/api/library/messages/${m.id}`))))}>Delete</button>}
                   </td>
                 </tr>
               ))}
@@ -149,21 +158,21 @@ export function LibraryScreen() {
           <Pager {...pager} />
           </>
         )}
-        <button className="add-row" onClick={() => setDraft(blank(folder === "all" ? null : folder))}><PlusIcon /> Add Message</button>
+        {manage && <button className="add-row" onClick={() => setDraft(blank(folder === "all" ? null : folder))}><PlusIcon /> Add Message</button>}
       </section>
     </div>
     </>
   );
 }
 
-function NameSettings({ s, onSave }: { s: LibraryView["settings"]; onSave: (name: string, cap: boolean) => void }) {
+function NameSettings({ s, onSave, readOnly }: { s: LibraryView["settings"]; onSave: (name: string, cap: boolean) => void; readOnly: boolean }) {
   const [name, setName] = useState(s.fallbackName);
   const [cap, setCap] = useState(s.capitalize);
   return (
     <div className="personalize-body">
       <p>Insert the placeholder <code className="name-chip">{"{name}"}</code> <button type="button" className="ghost" aria-label="Copy {name}" onClick={() => void navigator.clipboard?.writeText("{name}")}><CopyIcon /></button> in your message to replace it with the fan&apos;s first name when sending the message!</p>
-      <div className="row">When a fan doesn&apos;t have a name in CRM, use this fallback nickname: <input aria-label="Fallback nickname" value={name} onChange={(e) => setName(e.target.value)} /><button type="button" disabled={!name.trim()} onClick={() => onSave(name, cap)}>Save</button></div>
-      <div className="row"><span className="grow">Use upper case for the first letter in name (e.g. Derek)</span><input type="checkbox" role="switch" aria-label="Capitalise the first letter" checked={cap} onChange={(e) => { setCap(e.target.checked); onSave(name, e.target.checked); }} /></div>
+      <div className="row">When a fan doesn&apos;t have a name in CRM, use this fallback nickname: <input aria-label="Fallback nickname" value={name} disabled={readOnly} onChange={(e) => setName(e.target.value)} /><button type="button" disabled={readOnly || !name.trim()} onClick={() => onSave(name, cap)}>Save</button></div>
+      <div className="row"><span className="grow">Use upper case for the first letter in name (e.g. Derek)</span><input type="checkbox" role="switch" aria-label="Capitalise the first letter" disabled={readOnly} checked={cap} onChange={(e) => { setCap(e.target.checked); onSave(name, e.target.checked); }} /></div>
     </div>
   );
 }

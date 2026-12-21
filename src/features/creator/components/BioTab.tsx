@@ -7,7 +7,7 @@ import { TagInput } from "@/components/common/TagInput.tsx";
 import { BulbIcon, ChatIcon, CheckIcon, CloseIcon, FlaskIcon, HeartIcon, ImageIcon, InfoIcon, LinkIcon, NewsIcon, RulerIcon, SunIcon, UserIcon } from "@/components/common/icons.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
-import { BIO_SECTIONS, cleanBio, TRAIN_TOTAL, trainDone, type BioValue, type BioValues, type Field } from "../schema.ts";
+import { BIO_SECTIONS, cleanBio, type BioValue, type BioValues, type Field } from "../schema.ts";
 import type { CreatorView } from "../types.ts";
 import { TrainPanel } from "./TrainPanel.tsx";
 import { UpdatesPanel } from "./UpdatesPanel.tsx";
@@ -209,7 +209,8 @@ export function BioTab({ accountId, view, patch, reload }: { accountId: string; 
     setCopyFrom(null);
   });
 
-  const nav = [...BIO_SECTIONS.map((s) => ({ id: s.id, title: s.title, count: `${s.fields.filter((f) => isFilled(values[f.key])).length}/${s.fields.length}`, full: s.fields.every((f) => isFilled(values[f.key])) })), { id: "train", title: `Train ${AI_NAME}`, count: `${trainDone(view.train)}/${TRAIN_TOTAL + view.counts.sample}`, full: trainDone(view.train) === TRAIN_TOTAL + view.counts.sample }, { id: "updates", title: "Live updates", count: String(view.counts.update), full: false }];
+  const taught = Object.entries(view.train).filter(([k, v]) => k.startsWith("custom/") && v.trim()).length; // the samples the creator answered (the folders she made)
+  const nav = [...BIO_SECTIONS.map((s) => ({ id: s.id, title: s.title, count: `${s.fields.filter((f) => isFilled(values[f.key])).length}/${s.fields.length}`, full: s.fields.every((f) => isFilled(values[f.key])) })), { id: "train", title: `Train ${AI_NAME}`, count: `${taught}/${view.counts.sample}`, full: view.counts.sample > 0 && taught === view.counts.sample }, { id: "updates", title: "Live updates", count: String(view.counts.update), full: false }];
 
   return (
     <div className="bio-wrap">
@@ -262,7 +263,7 @@ export function BioTab({ accountId, view, patch, reload }: { accountId: string; 
       </div>
       <div className="save-all" role="status">
         {dirty && <span className="unsaved">Unsaved changes</span>}
-        <span className="muted">{view.updatedAt ? `Last updated: ${new Date(view.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })} by ${me?.name ?? "-"}` : "Not saved yet"}</span>
+        <span className="muted">{view.updatedAt ? `Last updated: ${new Date(view.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}${me?.name ? ` by ${me.name}` : ""}` : "Not saved yet"}</span>
         <button type="button" className="primary" disabled={!dirty} onClick={save}>Save All Changes</button>
       </div>
     </div>

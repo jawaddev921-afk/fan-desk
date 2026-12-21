@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { writerFailed, withPicks, advance, approve, chatterReply, deliver, fanTags, fire, flowResults, giveBack, newSim, pauseChat, priceHint, resume, waitingJobs, type Sim, type SimConfig } from "../../../src/features/creator/components/autopilot.ts";
+import { writerFailed, withHistory, withPicks, advance, approve, chatterReply, deliver, fanTags, fire, flowResults, giveBack, newSim, pauseChat, priceHint, resume, waitingJobs, type Sim, type SimConfig } from "../../../src/features/creator/components/autopilot.ts";
 import { cleanAdvanced, cleanTargeting, flowFromTemplate } from "../../../src/features/creator/schema.ts";
 
 const T0 = Date.UTC(2026, 10, 23, 12, 0, 0); // a Monday, noon UTC
@@ -20,7 +20,7 @@ test("a fan coming online gets a bump after the message delay, with {name} fille
   assert.ok(waitingJobs(sim, cfg()).some((j) => j.label.startsWith("Unsend")));
   // the same fan coming online again soon is not bumped again (messaged within 4 hours)
   const again = fire(sim, cfg(), { t: "online" });
-  assert.ok(again.entries.at(-1)!.text.includes("messaged within the last 4 hours"));
+  assert.ok(again.entries.at(-1)!.text.includes("messaged within the last 24 hours"));
 });
 
 test("bumps respect Bump fans off, the exclude rules and an unsend time", () => {
@@ -197,7 +197,7 @@ test("the same bump, product or flow message is never sent to a fan twice", () =
   const c = cfg({ bumps: [bump(1)], adv: cleanAdvanced({ timezone: "UTC", followUp: { on: false } }) });
   let sim = advance(fire(fan(), c, { t: "online" }), c, 2 * MIN).sim;
   assert.equal(texts(sim).length, 1);
-  sim = fire(advance(sim, c, 5 * 3_600_000).sim, c, { t: "online" }); // well past the "don't bump recently" window
+  sim = fire(advance(sim, c, 25 * 3_600_000).sim, c, { t: "online" }); // well past the "don't bump recently" window
   assert.ok(sim.entries.at(-1)!.text.includes("already sent"));
   assert.equal(texts(advance(sim, c, 5 * MIN).sim).length, 1);
 });
@@ -462,7 +462,7 @@ test("a script product that was already offered to this fan is swapped for one h
   const c = cfg({ bumps: [], products: [prod(1, "One", 1), prod(2, "Two", 2)], scripts: [script(50, { startsOn: "online", steps: ["offer"], stepOptions: [{ productId: 1 }] }), script(51, { startsOn: "like", steps: ["offer again"], stepOptions: [{ productId: 1 }] })] });
   let sim = advance(fire(fan(), c, { t: "online" }), c, MIN).sim;
   assert.equal(sim.entries.filter((e) => e.kind === "jazz").at(-1)!.note, "Offer: One");
-  sim = advance(sim, c, 5 * HOUR_MS).sim; // past the "do not bump a fan messaged recently" window
+  sim = advance(sim, c, 25 * HOUR_MS).sim; // past the "do not bump a fan messaged recently" window
   sim = advance(fire(sim, c, { t: "like" }), c, MIN).sim;
   assert.equal(sim.entries.filter((e) => e.kind === "jazz").at(-1)!.note, "Offer: Two");
 });
@@ -491,4 +491,64 @@ test("a writer that times out is not a hand-off: the chat stays with Jazz and sa
   assert.equal(sim.waiting, false);
   assert.ok(sim.entries.some((e) => e.text.includes("The writer did not answer")));
   assert.equal(sim.escalations.length, 0);
+});
+
+test("a payment is never left unanswered: if the writer comes back empty for the thank-you, a short thank-you goes out; an empty answer to a normal message still sends nothing", () => {
+  const c = cfg({ adv: cleanAdvanced({ timezone: "UTC", afterPayment: "jazz" }) });
+  const paid = advance(fire(fan(), c, { t: "tip", amount: 10 }), c, 5 * MIN);
+  assert.ok(paid.ask?.instruction?.startsWith("The fan just paid $10"));
+  assert.deepEqual(texts(deliver(paid.sim, c, paid.ask!, { reply: "", needsHuman: false, reason: "" }, true)), ["thank you so much babe \u{1F618}"]);
+  const msg = advance(fire(fan(), c, { t: "message", text: "hey" }), c, 2 * MIN);
+  assert.deepEqual(texts(deliver(msg.sim, c, msg.ask!, { reply: "", needsHuman: false, reason: "" }, true)), []); // no reply to a normal message: nothing sent
+});
+
+test("a purchase starts the upsell script even while the welcome script is waiting for an answer; the same script is never restarted over itself", () => {
+  const c = cfg({ bumps: [], adv: cleanAdvanced({ timezone: "UTC", afterPayment: "jazz" }), scripts: [script(1, { startsOn: "subscribe", steps: ["welcome {name}", "what made you subscribe?"] }), script(2, { startsOn: "buy", steps: ["omg thank you babe", "the next set is even better"] })] });
+  let sim = advance(fire(fan(), c, { t: "subscribe" }), c, 5 * MIN).sim; // welcome step 1 is out, the script waits for an answer
+  assert.ok(texts(sim).some((t) => t.startsWith("welcome")));
+  sim = fire(sim, c, { t: "buy", amount: 9.99 });
+  const log = sim.entries.map((e) => e.text).join(" | ");
+  assert.ok(/interrupted by "S2"/.test(log), log);
+  assert.ok(!log.includes("not started: another script is running"));
+  sim = advance(sim, c, 5 * MIN).sim;
+  assert.ok(texts(sim).some((t) => t.startsWith("omg thank you babe")), texts(sim).join(" | ")); // the upsell script's first step went out
+  const again = fire(sim, c, { t: "buy", amount: 5 }); // a second purchase while the upsell script itself waits: it is not restarted over itself
+  assert.ok(again.entries.map((e) => e.text).join(" | ").includes("not started: another script is running"));
+});
+
+test("a thank-you that names the set he just bought does not attach it again: its offer is the next set he has not been offered", () => {
+  const prod = (id: number, name: string, progression: number) => ({ id, live: true, data: { name, price: 10 * id, description: "", tags: [], progression, bundle: false, media: [{ id: String(id), type: "photo" }] } }) as never;
+  const c = cfg({ bumps: [], products: [prod(1, "Stories set", 1), prod(2, "Beach set", 2)], adv: cleanAdvanced({ timezone: "UTC", afterPayment: "jazz" }) });
+  const start = fan();
+  start.sent.push("p:1"); // the Stories set was already sent and bought
+  const paid = advance(fire(start, c, { t: "buy", amount: 10 }), c, 5 * MIN);
+  assert.ok(paid.ask?.instruction?.includes("Beach set"), paid.ask?.instruction); // the offer to make
+  const done = deliver(paid.sim, c, paid.ask!, { reply: "love that you grabbed the Stories set! want something else?", needsHuman: false, reason: "" }, true);
+  assert.equal(done.entries.filter((e) => e.kind === "jazz").at(-1)!.note, "Offer: Beach set"); // not the Stories set again
+});
+
+test("a real fan's earlier chat is context for the writer and triggers nothing by itself", () => {
+  const c = cfg();
+  const past = [{ from: "creator" as const, text: "Hi baby, thank you for subscribing", at: T0 - 3 * HOUR_MS }, { from: "fan" as const, text: "hi", at: T0 - 2 * HOUR_MS }];
+  const seeded = withHistory(fan(), past);
+  assert.equal(seeded.entries.length, 2);
+  assert.equal(seeded.jobs.length, 0); // no reply, nudge or bump is waiting
+  assert.equal(advance(seeded, c, 5 * HOUR_MS).ask, null); // and none comes: only a new message wakes the writer
+  const r = advance(fire(seeded, c, { t: "message", text: "hi again" }), c, 2 * MIN);
+  assert.deepEqual(r.ask!.turns.map((t) => t.text), ["Hi baby, thank you for subscribing", "hi", "hi again"]); // the writer sees the whole chat
+});
+
+test("old fan messages she already answered do not make a new 'hi' a flood", () => {
+  const c = cfg();
+  const past = [1, 2, 3].flatMap((i) => [{ from: "fan" as const, text: "hi", at: T0 - (10 - 2 * i) * HOUR_MS }, { from: "creator" as const, text: "hey", at: T0 - (9 - 2 * i) * HOUR_MS }]);
+  const r = advance(fire(withHistory(fan(), past), c, { t: "message", text: "hi" }), c, 2 * MIN);
+  assert.ok(r.ask, "the writer is asked, the fan is not muted");
+});
+
+test("a test fan is never muted as a flood, however many times he says the same thing", () => {
+  const c = cfg();
+  let s: Sim = { ...fan(), fan: { ...fan().fan, test: true } };
+  for (let i = 0; i < 6; i++) s = fire(s, c, { t: "message", text: "hi" });
+  const r = advance(s, c, 2 * MIN);
+  assert.ok(r.ask && !r.sim.muted);
 });

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { enc } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import type { UsageView } from "../types.ts";
+import { Loading } from "@/components/common/Loading.tsx";
 
 export function UsageCard() {
   const { account, call } = useSession();
@@ -22,7 +23,7 @@ export function UsageCard() {
     <div className="card">
       <h2>AI usage, last 30 days</h2>
       <div className="muted">
-        {!usage ? "Loading…" : usage.byModel.length ? (
+        {!usage ? <Loading /> : usage.byModel.length ? (
           <>
             {usage.byModel.map((r) => (
               <div key={r.model}>{r.model}: {r.calls} calls, {r.input} in / {r.output} out tokens</div>

@@ -2,6 +2,7 @@
 import { Loading } from "@/components/common/Loading.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { MediaPeek } from "@/components/common/MediaPeek.tsx";
 import { ChevronDownIcon, ImageIcon, VideoIcon } from "@/components/common/icons.tsx";
 import { Pager, usePaging } from "@/components/common/Pager.tsx";
 import { Select } from "@/components/common/Select.tsx";
@@ -20,10 +21,10 @@ type SortKey = "name" | "price" | "media" | "progression" | "live";
 const gmt = () => { const m = -new Date().getTimezoneOffset(); return `GMT${m >= 0 ? "+" : "-"}${Math.floor(Math.abs(m) / 60)}${Math.abs(m) % 60 ? `:${String(Math.abs(m) % 60).padStart(2, "0")}` : ""}`; };
 const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
-function MediaCount({ media }: { media: Product["media"] }) {
+function MediaCount({ media, accountId }: { media: Product["media"]; accountId: string }) {
   const { photos, videos } = mediaCounts(media);
   if (!media.length) return <span className="muted">–</span>;
-  return <span className="media-count">{photos > 0 && <span><ImageIcon /> {photos}</span>}{videos > 0 && <span><VideoIcon /> {videos}</span>}</span>;
+  return <MediaPeek items={media} thumb={(id) => `/api/accounts/${encodeURIComponent(accountId)}/creator/vault-thumb?id=${encodeURIComponent(id)}`}><span className="media-count">{photos > 0 && <span><ImageIcon /> {photos}</span>}{videos > 0 && <span><VideoIcon /> {videos}</span>}</span></MediaPeek>;
 }
 
 function ReportDialog({ name, onClose }: { name: string; onClose: () => void }) {
@@ -132,7 +133,7 @@ export function ProductsTab({ accountId, accountName, changed }: { accountId: st
                   <td>{money(p.data.price)}</td>
                   <td>{p.data.description ? (p.data.description.length > 90 ? `${p.data.description.slice(0, 90)}…` : p.data.description) : <span className="err">Missing description</span>}</td>
                   <td className="tag-cell">{p.data.tags.slice(0, 3).map((t) => <span className="chip" key={t}>{t}</span>)}{p.data.tags.length > 3 && <span className="muted">+{p.data.tags.length - 3}</span>}</td>
-                  <td><MediaCount media={p.data.media} /></td>
+                  <td><MediaCount media={p.data.media} accountId={accountId} /></td>
                   <td><Select ariaLabel="Content progression" value={String(p.data.progression)} onChange={(v) => void save(p.id, p.live, { ...p.data, progression: Number(v) })} options={PROGRESSION} /></td>
                   <td><input type="checkbox" aria-label="Live" checked={p.live} onChange={(e) => void save(p.id, e.target.checked, p.data)} /></td>
                   <td className="row-actions">

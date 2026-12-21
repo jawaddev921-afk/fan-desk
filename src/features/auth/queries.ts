@@ -13,7 +13,7 @@ export async function insertUser(email: string, pwHash: string, name: string | n
   return user!;
 }
 
-/** A sign-up waiting for its email to be confirmed. A new request for the same email replaces the old one (its link stops working). */
+/** A sign-up waiting for its email to be confirmed. A new request for the same email replaces the old one (its code stops working). */
 export async function savePendingSignup(p: { tokenHash: string; email: string; name: string; pwHash: string; termsAcceptedAt: number; expiresAt: number }): Promise<void> {
   await db.run("DELETE FROM signup_requests WHERE email = ?", [p.email]);
   await db.run("INSERT INTO signup_requests (token_hash, email, name, pw_hash, terms_accepted_at, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [
@@ -29,14 +29,39 @@ export async function savePendingSignup(p: { tokenHash: string; email: string; n
 
 export type PendingSignup = { email: string; name: string; pw_hash: string; terms_accepted_at: number };
 
-/** Takes the pending sign-up for this token (it can be used once) if it has not expired. */
+/** Takes the pending sign-up for this email + code hash (it can be used once) if it has not expired. */
 export const takePendingSignup = (tokenHash: string) =>
   db.one<PendingSignup>("DELETE FROM signup_requests WHERE token_hash = ? AND expires_at > ? RETURNING email, name, pw_hash, terms_accepted_at", [tokenHash, Date.now()]);
 
-export async function deleteExpiredSignupRequests(): Promise<void> {
-  await db.run("DELETE FROM signup_requests WHERE expires_at < ?", [Date.now()]);
+/** A new reset replaces the person's old one (the old code stops working). */
+export async function savePasswordReset(tokenHash: string, userId: number, expiresAt: number): Promise<void> {
+  await db.run("DELETE FROM password_resets WHERE user_id = ?", [userId]);
+  await db.run("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", [tokenHash, userId, Date.now(), expiresAt]);
 }
 
+/** Takes the reset for this email + code hash (it works once) if it has not expired. */
+export const takePasswordReset = (tokenHash: string) =>
+  db.one<{ user_id: number }>("DELETE FROM password_resets WHERE token_hash = ? AND expires_at > ? RETURNING user_id", [tokenHash, Date.now()]);
+
+/** Ends every login of this person (after a password reset: whoever had the old password is logged out). */
+export async function deleteSessionsOfUser(userId: number): Promise<void> {
+  await db.run("DELETE FROM sessions WHERE user_id = ?", [userId]);
+}
+
+export async function deleteExpiredSignupRequests(): Promise<void> {
+  await db.run("DELETE FROM signup_requests WHERE expires_at < ?", [Date.now()]);
+  await db.run("DELETE FROM password_resets WHERE expires_at < ?", [Date.now()]);
+}
+
+/** Display names (the name, else the email) for a few user ids, for "Sent by" labels. */
+export async function userNames(ids: number[]): Promise<Map<number, string>> {
+  if (!ids.length) return new Map();
+  const rows = await db.all<{ id: number; name: string | null; email: string }>("SELECT id, name, email FROM users WHERE id = ANY(?)", [ids]);
+  return new Map(rows.map((r) => [r.id, r.name || r.email]));
+}
+
+export const setUserName = (id: number, name: string) => db.run("UPDATE users SET name = ? WHERE id = ?", [name, id]);
+export const setUserPassword = (id: number, pwHash: string) => db.run("UPDATE users SET pw_hash = ? WHERE id = ?", [pwHash, id]);
 export const getUserByEmail = (email: string) => db.one<User>("SELECT * FROM users WHERE email = ?", [email]);
 
 export async function insertSession(tokenHash: string, userId: number, expiresAt: number): Promise<void> {

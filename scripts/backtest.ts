@@ -30,7 +30,7 @@ for (const f of fans) {
     }
   }
 }
-console.log(`account ${accountId.slice(0, 10)}…: ${picks.length} real moments to test (provider: ${process.env.AI_PROVIDER ?? "claude"})`);
+console.log(`account ${accountId.slice(0, 10)}…: ${picks.length} real moments to test (provider: ${process.env.AI_PROVIDER ?? "none"})`);
 
 const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 const emoji = (s: string) => /\p{Extended_Pictographic}/u.test(s);

@@ -59,6 +59,7 @@ export const WorkflowIcon = () => <Icon><rect x="3" y="3" width="5.5" height="5.
 export const FileTextIcon = () => <Icon><path d="M5.5 2.5h5.5l4 4V16a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 16V4a1.5 1.5 0 0 1 1.5-1.5zM11 2.5V7h4M7 11h6M7 14h4" /></Icon>;
 export const FolderOpenIcon = () => <Icon><path d="M3 15V5.5A1.5 1.5 0 0 1 4.5 4H8l1.5 2H14a1.5 1.5 0 0 1 1.5 1.5V9M3 15.5h11.6a1.5 1.5 0 0 0 1.4-1l1.3-4.2a1 1 0 0 0-1-1.3H6.2a1.5 1.5 0 0 0-1.4 1z" /></Icon>;
 export const SendIcon = () => <Icon><path d="M17 3L8.6 11.4M17 3l-5.2 14-3.2-5.6L3 8.2z" /></Icon>;
+export const PaperclipIcon = () => <Icon><path d="M15 9.5l-5.2 5.2a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3l-5.6 5.6a1 1 0 0 1-1.5-1.5l5-5" /></Icon>;
 export const SearchIcon = () => <Icon><circle cx="9" cy="9" r="5" /><path d="M13 13l3.5 3.5" /></Icon>;
 export const PlusIcon = () => <Icon><path d="M10 4.5v11M4.5 10h11" /></Icon>;
 export const GridIcon = () => <Icon><rect x="3.5" y="3.5" width="5" height="5" rx="1" /><rect x="11.5" y="3.5" width="5" height="5" rx="1" /><rect x="3.5" y="11.5" width="5" height="5" rx="1" /><rect x="11.5" y="11.5" width="5" height="5" rx="1" /></Icon>;
@@ -81,5 +82,10 @@ export const PlayCircleIcon = () => <Icon><circle cx="10" cy="10" r="7" /><path 
 export const MinusIcon = () => <Icon><path d="M4.5 10h11" /></Icon>;
 export const FitIcon = () => <Icon><path d="M4 7.5V5a1 1 0 0 1 1-1h2.5M12.5 4H15a1 1 0 0 1 1 1v2.5M16 12.5V15a1 1 0 0 1-1 1h-2.5M7.5 16H5a1 1 0 0 1-1-1v-2.5" /></Icon>;
 export const GearIcon = () => <Icon><circle cx="10" cy="10" r="2.4" /><path d="M8.6 2.7h2.8l.4 1.9 1.3.7 1.8-.7 1.4 2.4-1.4 1.3v1.5l1.4 1.3-1.4 2.4-1.8-.7-1.3.7-.4 1.9H8.6l-.4-1.9-1.3-.7-1.8.7-1.4-2.4 1.4-1.3V8.3L3.7 7l1.4-2.4 1.8.7 1.3-.7z" /></Icon>;
+export const BellIcon = () => <Icon><path d="M5 14.5V9a5 5 0 0 1 10 0v5.5l1.2 1.5H3.8zM8.5 17.5a1.7 1.7 0 0 0 3 0" /></Icon>;
 export const SortIcon = () => <Icon><path d="M7 4v12M4.5 6.5L7 4l2.5 2.5M13 16V4M10.5 13.5L13 16l2.5-2.5" /></Icon>;
 export const HourglassIcon = () => <Icon><path d="M6 3.5h8M6 16.5h8M6.8 3.5c0 3 1.5 4.2 3.2 6.5-1.7 2.3-3.2 3.5-3.2 6.5M13.2 3.5c0 3-1.5 4.2-3.2 6.5 1.7 2.3 3.2 3.5 3.2 6.5" /></Icon>;
+export const CalendarIcon = () => <Icon><rect x="3" y="4.5" width="14" height="12" rx="2" /><path d="M3 8.5h14M7 3v3M13 3v3" /></Icon>;
+export const ArrowRightIcon = () => <Icon><path d="M4 10h12M11 5l5 5-5 5" /></Icon>;
+export const RocketIcon = () => <Icon><path d="M10 2c3 2 4.5 5 4.5 8.5L13 13H7l-1.5-2.5C5.5 7 7 4 10 2z" /><circle cx="10" cy="8" r="1.4" /><path d="M7 13l-2 3M13 13l2 3M8.5 16h3" /></Icon>;
+export const UsersIcon = () => <Icon><circle cx="7.5" cy="7.4" r="2.7" /><path d="M2.8 16c.6-2.6 2.4-4 4.7-4s4.1 1.4 4.7 4" /><circle cx="13.8" cy="7.8" r="2.2" /><path d="M13.5 12.1c2 0 3.4 1.3 3.9 3.4" /></Icon>;

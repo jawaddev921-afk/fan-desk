@@ -26,7 +26,8 @@ test("price guard: text without a price passes; an empty menu allows no price", 
 });
 
 test("cost estimate: known models, local model, unknown model", () => {
-  assert.equal(estimateCostUsd("claude-sonnet-5-5", 1_000_000, 1_000_000), 12);
+  assert.equal(estimateCostUsd("venice:venice-uncensored-1-2", 1_000_000, 1_000_000), 1.1);
+  assert.equal(estimateCostUsd("venice:venice-uncensored-role-play", 1_000_000, 1_000_000), 2.5);
   assert.equal(estimateCostUsd("ollama:qwen2.5:3b", 5_000_000, 5_000_000), 0);
   assert.equal(estimateCostUsd("some-other-model", 1_000_000, 1_000_000), 0);
 });
