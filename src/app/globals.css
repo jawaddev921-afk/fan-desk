@@ -2717,6 +2717,7 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 
 /* Team: Work reads at a glance: what is waiting (a number, three words, one button), then quiet cards */
 .team-page .tm-needs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+@media (max-width: 960px) { .team-page .tm-needs { grid-template-columns: 1fr; } } /* three tiles never leave one alone on a second row */
 .team-page .tm-need { display: flex; align-items: center; gap: 14px; padding: 16px; border: 1px solid var(--tm-line); border-left-width: 4px; border-radius: 14px; background: var(--surface-2); }
 .team-page .tm-need-bad { border-left-color: #f87171; }
 .team-page .tm-need-warn { border-left-color: #fbbf24; }
