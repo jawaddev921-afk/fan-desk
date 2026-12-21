@@ -771,6 +771,7 @@ dialog.modal::backdrop { background: var(--black-a65); backdrop-filter: blur(6px
 .modal-head .modal-x { margin-left: auto; padding: 6px; }
 .modal-body { flex: 1; overflow: auto; padding: 18px 22px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .modal-foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--white-a10); }
+.modal-foot button { display: inline-flex; align-items: center; gap: 6px; }
 .rule-card { padding: 16px 18px; border-radius: 20px; display: flex; flex-direction: column; gap: 10px; }
 .rule-head { display: flex; justify-content: space-between; gap: 14px; align-items: flex-start; }
 .num-line, .waster-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -780,6 +781,8 @@ dialog.modal::backdrop { background: var(--black-a65); backdrop-filter: blur(6px
 .lists-empty { padding: 16px; text-align: center; border-radius: 14px; background: var(--black-a35); color: var(--faint); font-size: 12px; }
 .list-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .list-chip { display: inline-flex; align-items: center; gap: 2px; }
+.list-chip > .ghost { min-width: 0; padding: 2px 6px; border-radius: 999px; font-size: 11px; line-height: 1; color: var(--faint); }
+.list-chip > .ghost:hover, .list-chip > .ghost:focus-visible { color: var(--bad); }
 .of-lists { max-height: 260px; overflow: auto; border: 1px solid var(--white-a12); border-radius: 14px; }
 .of-list { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--white-a06); border-radius: 0; background: transparent; box-shadow: none; }
 .of-list[aria-checked=true] { background: var(--cyan-a10); }
@@ -1350,7 +1353,8 @@ dialog.modal.sm .modal-foot { border-top: 0; padding-top: 4px; }
 .tpl-art .tpl-plus { margin: 0; width: 44px; height: 44px; font-size: 20px; transition: background 0.15s, border-color 0.15s; }
 .tpl:hover .tpl-plus { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, var(--hex-04141a)); }
 .tpl-plus svg { width: 20px; height: 20px; }
-.info-tip { display: inline-flex; align-items: center; margin-left: 4px; cursor: help; }
+.info-tip { display: inline-flex; align-items: center; margin-left: 4px; cursor: help; vertical-align: -3px; }
+.modal-body > h4 { margin: 0; }
 .info-tip:hover svg { color: var(--text); }
 .teach { display: grid; gap: 8px; align-self: stretch; margin-top: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--white-a04); text-align: left; white-space: normal; }
 .sb-wrap:has(.teach) { width: min(520px, 90%); max-width: none; }
@@ -2225,6 +2229,8 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .dtp-col { position: relative; }
 
 /* Suggested audiences */
+.sm-main > .seg { flex: none; align-self: flex-start; }
+.sm-main > .seg button { white-space: nowrap; padding: 6px 14px; }
 .sm-segs { display: grid; gap: 10px; }
 .sm-seg { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .sm-seg:hover { background: var(--surface2); }

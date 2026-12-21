@@ -450,7 +450,7 @@ function GroupsPanel({ groups, members, reload }: { groups: TeamGroup[]; members
   });
 
   const rename = (g: TeamGroup) => void run(async () => {
-    const n = (await prompt(`New name for "${g.name}"`))?.trim();
+    const n = (await prompt(`New name for "${g.name}"`, { initial: g.name }))?.trim();
     if (!n || n === g.name) return;
     setBusy(g.id);
     try {
@@ -738,7 +738,7 @@ function RolePermissions({ roles, setRoles, reload }: { roles: TeamRole[]; setRo
 
   const rename = async (role: TeamRole) => {
     if (role.name === "Owner") return;
-    const next = await prompt(`Rename the role "${role.name}"`);
+    const next = await prompt(`Rename the role "${role.name}"`, { initial: role.name });
     if (next === null) return;
     const name = next.trim();
     if (!name || name === role.name) return;

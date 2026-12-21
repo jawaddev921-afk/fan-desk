@@ -145,7 +145,7 @@ export function Conversation({ fanId }: { fanId: string }) {
         <span className="grow" />
         {canReply && (
           <button type="button" className="help-btn" title="Ask for help: tell the Team Manager you need help with this chat" aria-label="Ask for help with this chat" onClick={() => void run(async () => {
-            const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.");
+            const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true });
             if (note === null) return;
             await call("POST", `${base}/help`, { note });
             setFlash({ kind: "ok", text: "Asked. They will see it on the Team tab." });
