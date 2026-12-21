@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Loading } from "@/components/common/Loading.tsx";
 import { BellIcon, CalendarIcon, CheckIcon, ListIcon, UsersIcon } from "@/components/common/icons.tsx";
 import { can, type TeamAlerts, type TeamLeaves } from "../types.ts";
 import { useSession } from "./session.tsx";
@@ -30,7 +31,7 @@ export function TeamNeedsYou({ groups }: { groups: number }) {
     setTasks(out);
   }), [call, run, me, groups]);
   useEffect(() => { void load(); }, [load]);
-  if (!tasks) return null;
+  if (!tasks) return <Loading />;
 
   const go = (anchor: string) => {
     const el = document.getElementById(anchor);
