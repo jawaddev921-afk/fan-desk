@@ -234,6 +234,8 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
               ))
             ) : fans.length ? (
               <div className="empty muted">No chats match.</div>
+            ) : mineOnly ? (
+              <div className="empty muted">No chats are assigned to you. Turn off "My chats" to look at the rest.</div>
             ) : (
               <div className="empty">
                 <b>No chats loaded yet.</b>

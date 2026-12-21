@@ -64,3 +64,12 @@ test("the Account Manager sees why chats went to a person: the same reason count
   assert.equal(got[0]!.count, 2);
   assert.deepEqual(got.slice(1).map((g) => [g.reason.toLowerCase(), g.count]).sort(), [["custom video asked for", 1], ["wants to meet in person", 1]]);
 });
+
+test("a Team Manager can give a chat to a chatter although only the Chatter role holds inbox.notes", async () => {
+  const handlers = await import("../../../src/features/inbox/handlers.ts");
+  await db.run("INSERT INTO fans (account_id, fan_id, username, name, mode, total_spend, last_message_at) VALUES (?, '7001', 'amy', 'Amy', 'human', 0, ?)", [A, Date.now()]);
+  const ctx = (userId: number, body: Record<string, unknown>) => ({ user: { id: userId, email: "x", name: null }, params: { accountId: A, fanId: "7001" }, json: async () => body, text: async () => "", headers: new Headers(), req: new Request("http://x"), url: new URL("http://x") });
+  await handlers.nicknameHandler(ctx(tm, { assignedUserId: chatter }) as never);
+  assert.equal((await inboxQ.getFan(A, "7001"))!.assigned_user_id, chatter);
+  await assert.rejects(async () => handlers.nicknameHandler(ctx(tm, { nickname: "Ace" }) as never), /Not found/); // notes stay with the chatter
+});

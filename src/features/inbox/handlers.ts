@@ -141,8 +141,10 @@ const FanSettingsBody = z.object({
 });
 
 export const nicknameHandler: Handler = async (ctx) => {
-  const { account, fan } = await fanOf(ctx, "inbox.notes");
   const body = parseBody(FanSettingsBody, await ctx.json());
+  // Notes belong to the chatter; handing a chat to someone is team management and is checked below (team.assign_creators).
+  const writesNotes = body.nickname !== undefined || body.language !== undefined || body.remindMinutes !== undefined;
+  const { account, fan } = await fanOf(ctx, writesNotes ? "inbox.notes" : "inbox.view");
   if (body.nickname !== undefined) await setNickname(account.account_id, fan.fan_id, body.nickname);
   if (body.language !== undefined) await setLanguage(account.account_id, fan.fan_id, body.language);
   if (body.remindMinutes !== undefined) await setReminder(account.account_id, fan.fan_id, body.remindMinutes == null ? null : Date.now() + body.remindMinutes * 60_000);
