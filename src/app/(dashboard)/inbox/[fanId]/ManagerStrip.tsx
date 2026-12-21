@@ -20,6 +20,7 @@ export function ManagerStrip({ accountId, fanId, base, holder, holderId, canAssi
   onChanged: () => Promise<void> | void;
 }) {
   const { call, run, setFlash } = useSession();
+  const [history, setHistory] = useState<{ id: number; at: number; from_name: string | null; to_name: string | null; by_name: string | null }[] | null>(null);
   const [chatters, setChatters] = useState<{ id: number; label: string }[] | null>(null);
 
   const openGive = () => void run(async () => {
@@ -30,6 +31,9 @@ export function ManagerStrip({ accountId, fanId, base, holder, holderId, canAssi
     await call("PATCH", base, { assignedUserId: to });
     setFlash({ kind: "ok", text: to === null ? "Back in the queue." : "Given to the chatter." });
     await onChanged();
+  });
+  const showHistory = () => void run(async () => {
+    setHistory((await call<{ events: NonNullable<typeof history> }>("GET", `${base}/assignments`)).events);
   });
   const nudge = () => void run(async () => {
     await call("POST", "/api/team/nudge", { accountId, fanId, to: nudgeTo });
@@ -50,8 +54,15 @@ export function ManagerStrip({ accountId, fanId, base, holder, holderId, canAssi
       <div className="ms-actions">
         {canAssign && nudgeTo && <button type="button" className="primary" disabled={nudgeTo === "chatter" && !holder} title={nudgeTo === "chatter" && !holder ? "Nobody holds this chat: give it to a chatter" : undefined} onClick={nudge}>{nudgeTo === "chatter" ? "Nudge chatter" : "Nudge Team Manager"}</button>}
         {canAssign && <button type="button" onClick={openGive}>{holder ? "Reassign" : "Give to a chatter"}</button>}
+        <button type="button" onClick={showHistory}>History</button>
         {canTakeOver && <button type="button" onClick={takeOver} title="Emergency: the chat becomes yours and the log says so">Take over</button>}
       </div>
+      {history && (
+        <ul className="muted">
+          {history.length === 0 && <li>No changes yet.</li>}
+          {history.map((e) => <li key={e.id}>{new Date(e.at).toLocaleString()}: {e.from_name ?? "Queue"} to {e.to_name ?? "Queue"}{e.by_name ? `, by ${e.by_name}` : ""}</li>)}
+        </ul>
+      )}
       {chatters && (
         <MoveChatsDialog
           title="Give this chat to a chatter"

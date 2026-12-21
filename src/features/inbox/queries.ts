@@ -230,8 +230,25 @@ export const setReminder = (accountId: string, fanId: string, at: number | null)
   db.run("UPDATE fans SET remind_at = ? WHERE account_id = ? AND fan_id = ?", [at, accountId, fanId]);
 
 /** Assign (or unassign) a chat to a team member. The assignee must be a user id; null clears it. */
-export const setAssigned = (accountId: string, fanId: string, userId: number | null, byUserId: number | null = null) =>
-  db.run("UPDATE fans SET assigned_user_id = ?, assigned_by_user_id = ?, assigned_at = ? WHERE account_id = ? AND fan_id = ?", [userId, userId ? byUserId : null, userId ? Date.now() : null, accountId, fanId]);
+export const setAssigned = async (accountId: string, fanId: string, userId: number | null, byUserId: number | null = null) => {
+  const now = Date.now();
+  // Log the change first (only when the holder really changes), reading who held it from the fan row.
+  await db.run(
+    "INSERT INTO assignment_events (account_id, fan_id, from_user_id, to_user_id, by_user_id, at) SELECT account_id, fan_id, assigned_user_id, ?::integer, ?::integer, ?::bigint FROM fans WHERE account_id = ? AND fan_id = ? AND assigned_user_id IS DISTINCT FROM ?::integer",
+    [userId, byUserId, now, accountId, fanId, userId],
+  );
+  await db.run("UPDATE fans SET assigned_user_id = ?, assigned_by_user_id = ?, assigned_at = ? WHERE account_id = ? AND fan_id = ?", [userId, userId ? byUserId : null, userId ? now : null, accountId, fanId]);
+};
+
+/** Who held this chat before, newest first (names, not ids). */
+export const assignmentHistory = (accountId: string, fanId: string) =>
+  db.all<{ id: number; at: number; from_name: string | null; to_name: string | null; by_name: string | null }>(
+    `SELECT e.id, e.at, COALESCE(f.name, f.email) AS from_name, COALESCE(t.name, t.email) AS to_name, COALESCE(b.name, b.email) AS by_name
+     FROM assignment_events e
+     LEFT JOIN users f ON f.id = e.from_user_id LEFT JOIN users t ON t.id = e.to_user_id LEFT JOIN users b ON b.id = e.by_user_id
+     WHERE e.account_id = ? AND e.fan_id = ? ORDER BY e.at DESC, e.id DESC LIMIT 20`,
+    [accountId, fanId],
+  );
 
 /** Fan ids in this account that belong to a creator fan list (by creator_list_members). */
 export async function fanIdsInList(accountId: string, listId: number, onlyUnassigned = false): Promise<string[]> {

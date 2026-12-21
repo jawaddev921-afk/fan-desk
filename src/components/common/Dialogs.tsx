@@ -3,8 +3,8 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 import { WarnIcon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 
-type Ask = { kind: "confirm"; text: string; yes: string } | { kind: "prompt"; text: string; yes: string; optional?: boolean };
-type Api = { confirm: (text: string, yes?: string) => Promise<boolean>; prompt: (text: string, opts?: { initial?: string; optional?: boolean }) => Promise<string | null> };
+type Ask = { kind: "confirm"; text: string; yes: string } | { kind: "prompt"; text: string; yes: string; optional?: boolean; title?: string };
+type Api = { confirm: (text: string, yes?: string) => Promise<boolean>; prompt: (text: string, opts?: { initial?: string; optional?: boolean; title?: string }) => Promise<string | null> };
 const Ctx = createContext<Api | null>(null);
 
 /** In-app replacements for window.confirm / window.prompt: `await confirm("Delete it?")`. */
@@ -33,7 +33,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const open = useCallback((a: Ask, initial = "") => new Promise<string | boolean | null>((resolve) => { done.current = resolve; setText(initial); setAsk(a); }), []);
   const api = useRef<Api>({
     confirm: async (t, yes = "Delete") => (await open({ kind: "confirm", text: t, yes })) === true,
-    prompt: async (t, o) => { const v = await open({ kind: "prompt", text: t, yes: "OK", optional: o?.optional }, o?.initial); return typeof v === "string" ? v : null; },
+    prompt: async (t, o) => { const v = await open({ kind: "prompt", text: t, yes: "OK", optional: o?.optional, title: o?.title }, o?.initial); return typeof v === "string" ? v : null; },
   }).current;
   const close = (v: string | boolean | null) => { done.current(v); done.current = () => {}; setAsk(null); };
   const isPrompt = ask?.kind === "prompt";
@@ -42,9 +42,10 @@ export function DialogProvider({ children }: { children: ReactNode }) {
       {children}
       {ask && !isPrompt && <ConfirmBox text={ask.text} yes={ask.yes} onYes={() => close(true)} onNo={() => close(false)} />}
       {ask && isPrompt && (
-        <Modal size="sm" title={ask.text} onClose={() => close(null)}
+        <Modal size="sm" title={ask.title ?? ask.text} onClose={() => close(null)}
           footer={<><button type="button" onClick={() => close(null)}>Cancel</button><button type="submit" form="dialog-form" className="primary" disabled={!ask.optional && !text.trim()}>{ask.yes}</button></>}>
           <form id="dialog-form" onSubmit={(e) => { e.preventDefault(); if (ask.optional || text.trim()) close(text.trim()); }}>
+            {ask.title && <p className="muted">{ask.text}</p>}
             <input autoFocus aria-label={ask.text} value={text} onChange={(e) => setText(e.target.value)} />
           </form>
         </Modal>

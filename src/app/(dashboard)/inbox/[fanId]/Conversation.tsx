@@ -112,30 +112,7 @@ export function Conversation({ fanId }: { fanId: string }) {
         <h2 className="who-name">{fanName(fan)}</h2>
         {canNotes && <Nickname value={fan.nickname ?? ""} onSave={(nickname) => act(() => call("PATCH", base, { nickname }))} />}
         {fan.mode === "human" && <span className="tag human">with a human</span>}
-        {(() => {
-          const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
-          const assignees = detail.assignees ?? [];
-          if (!canAssign) return fan.assigned_name ? <span className="tag ai" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}>Assigned: {fan.assigned_name}</span> : null;
-          return (
-            <label className="tag ai assign-pick" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}>
-              Assigned:
-              <select
-                aria-label="Assign chat"
-                value={fan.assigned_user_id ?? ""}
-                onChange={(e) => {
-                  const v = e.target.value ? Number(e.target.value) : null;
-                  void act(async () => {
-                    await call("PATCH", base, { assignedUserId: v });
-                    setDetail((d) => d ? { ...d, fan: { ...d.fan, assigned_user_id: v, assigned_name: assignees.find((a) => a.id === v)?.name ?? null, assigned_by_name: me.name || me.email } } : d);
-                  });
-                }}
-              >
-                <option value="">Unassigned</option>
-                {assignees.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </select>
-            </label>
-          );
-        })()}
+        {fan.assigned_name && <span className="tag ai" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}>Assigned: {fan.assigned_name}</span>}
         {fan.remind_at != null && (
           <span className={`tag ${fan.remind_at <= Date.now() ? "need" : "ai"}`}>
             {fan.remind_at <= Date.now() ? "Reminder" : `Reminder ${new Date(fan.remind_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
@@ -145,7 +122,7 @@ export function Conversation({ fanId }: { fanId: string }) {
         <span className="grow" />
         {canReply && (
           <button type="button" className="help-btn" title="Ask for help: tell the Team Manager you need help with this chat" aria-label="Ask for help with this chat" onClick={() => void run(async () => {
-            const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true });
+            const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true, title: "Ask for help" });
             if (note === null) return;
             await call("POST", `${base}/help`, { note });
             setFlash({ kind: "ok", text: "Asked. They will see it on the Team tab." });

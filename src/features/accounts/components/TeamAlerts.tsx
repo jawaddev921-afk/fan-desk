@@ -51,6 +51,30 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
     try { await call("PATCH", `/api/accounts/${encodeURIComponent(a.accountId)}/fans/${encodeURIComponent(a.fanId)}`, { assignedUserId: to }); setFlash({ kind: "ok", text: to === null ? "Back in the queue." : "Given to the chatter." }); } finally { await load(); }
   });
 
+  // someone asking for help is a person, not a timer: those rows sit on top, apart from the chats that only waited
+  const help = alerts.items.filter((a) => a.level === 0);
+  const waiting = alerts.items.filter((a) => a.level !== 0);
+  const renderRow = (a: TeamAlert) => {
+            const m = LADDER.exec(a.text) ?? REMIND.exec(a.text);
+            const mins = m ? Number(m[2]) : 0;
+            return (
+              <li key={a.id} className={`tm-leave${a.read ? "" : " is-away"}`}>
+                <div className="tm-leave-main">
+                  {m ? <b className={`tm-wait${a.level >= 2 && a.level <= 3 ? " tm-wait-late" : ""}`} title={`Waiting ${mins} minutes`}>{mins >= 120 ? `${Math.round(mins / 60)} h` : `${mins} min`}</b> : <span className={`tm-sev ${a.level === 0 ? "" : "tm-sev-important"}`}>{WHO[a.level] ?? "Alert"}</span>}
+                  <b className="tm-alert-who">{m ? m[1] : a.text}</b>
+                  {mayAssign && <span className={`tm-held${a.heldBy ? "" : " is-nobody"}`}>{a.heldBy ? `held by ${a.heldBy}` : "nobody holds it"}</span>}
+                  <span className="tm-muted-text">{a.accountName}, {ago(a.at)} ago</span>
+                </div>
+                <div className="tm-leave-actions">
+                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>{a.level === 5 || a.level === 6 ? "Open chat" : "Answer"}</Link>}
+                  {mayAssign && nudgeTo && <button type="button" className="tm-need-btn tm-small" disabled={nudgeTo === "chatter" && !a.heldBy} title={nudgeTo === "chatter" && !a.heldBy ? "Nobody holds this chat: give it to a chatter" : undefined} onClick={() => nudge(a)}>{nudgeTo === "chatter" ? "Nudge chatter" : "Nudge Team Manager"}</button>}
+                  {mayAssign && <button type="button" className="tm-ghost-btn" onClick={() => setHanding(a)}>Reassign</button>}
+                  {mayAssign && <Link className="tm-ghost-btn" href={`/inbox/${encodeURIComponent(a.fanId)}`}>Open chat</Link>}
+                </div>
+              </li>
+            );
+  };
+
   return (
     <section className="tm-card" id="tm-alerts" aria-labelledby="tm-alerts-title">
       <div className="tm-card-head tm-card-title">
@@ -73,28 +97,20 @@ export function TeamAlerts({ chatters = [] }: { chatters?: { id: number; label: 
       {alerts.items.length === 0 ? (
         <div className="tm-empty"><b>{mayAssign ? "Nothing is waiting too long." : "Nothing is waiting for you."}</b><span>{mayAssign ? "When a chat is, it shows here and on the Team tab." : "A reminder or a note for you shows here and on the Team tab."}</span></div>
       ) : (
-        <ul className="tm-leaves tm-alerts-list">
-          {alerts.items.map((a) => {
-            const m = LADDER.exec(a.text) ?? REMIND.exec(a.text);
-            const mins = m ? Number(m[2]) : 0;
-            return (
-              <li key={a.id} className={`tm-leave${a.read ? "" : " is-away"}`}>
-                <div className="tm-leave-main">
-                  {m ? <b className={`tm-wait${a.level >= 2 && a.level <= 3 ? " tm-wait-late" : ""}`} title={`Waiting ${mins} minutes`}>{mins >= 120 ? `${Math.round(mins / 60)} h` : `${mins} min`}</b> : <span className={`tm-sev ${a.level === 0 ? "" : "tm-sev-important"}`}>{WHO[a.level] ?? "Alert"}</span>}
-                  <b className="tm-alert-who">{m ? m[1] : a.text}</b>
-                  {mayAssign && <span className={`tm-held${a.heldBy ? "" : " is-nobody"}`}>{a.heldBy ? `held by ${a.heldBy}` : "nobody holds it"}</span>}
-                  <span className="tm-muted-text">{a.accountName}, {ago(a.at)} ago</span>
-                </div>
-                <div className="tm-leave-actions">
-                  {!mayAssign && <Link className="tm-need-btn tm-small" href={`/inbox/${encodeURIComponent(a.fanId)}`}>{a.level === 5 || a.level === 6 ? "Open chat" : "Answer"}</Link>}
-                  {mayAssign && nudgeTo && <button type="button" className="tm-need-btn tm-small" disabled={nudgeTo === "chatter" && !a.heldBy} title={nudgeTo === "chatter" && !a.heldBy ? "Nobody holds this chat: give it to a chatter" : undefined} onClick={() => nudge(a)}>{nudgeTo === "chatter" ? "Nudge chatter" : "Nudge Team Manager"}</button>}
-                  {mayAssign && <button type="button" className="tm-ghost-btn" onClick={() => setHanding(a)}>Reassign</button>}
-                  {mayAssign && <Link className="tm-ghost-btn" href={`/inbox/${encodeURIComponent(a.fanId)}`}>Open chat</Link>}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          {help.length > 0 && (
+            <>
+              <h4 id="tm-help" className="tm-alerts-sub">Asked for help</h4>
+              <ul className="tm-leaves tm-alerts-list">{help.map(renderRow)}</ul>
+            </>
+          )}
+          {waiting.length > 0 && (
+            <>
+              {help.length > 0 && <h4 className="tm-alerts-sub">Waiting too long</h4>}
+              <ul className="tm-leaves tm-alerts-list">{waiting.map(renderRow)}</ul>
+            </>
+          )}
+        </>
       )}
       {handing && (
         <MoveChatsDialog

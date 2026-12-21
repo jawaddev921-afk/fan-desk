@@ -18,7 +18,9 @@ export function TeamNeedsYou({ groups }: { groups: number }) {
   const load = useCallback(() => run(async () => {
     const [alerts, leaves] = await Promise.all([call<TeamAlerts>("GET", "/api/team/alerts"), call<TeamLeaves>("GET", "/api/team/leaves")]);
     const out: Task[] = [];
-    const unread = alerts.items.filter((a) => !a.read);
+    const unread = alerts.items.filter((a) => !a.read && a.level !== 0);
+    const asked = alerts.items.filter((a) => !a.read && a.level === 0);
+    if (asked.length) out.push({ id: "help", icon: <UsersIcon />, count: asked.length, label: "asked for help", verb: "Show them", anchor: "tm-help", tone: "bad" });
     if (unread.length) out.push({ id: "late", icon: <BellIcon />, count: unread.length, label: unread.length === 1 ? "chat waited too long" : "chats waited too long", verb: "Show them", anchor: "tm-alerts", tone: "bad" });
     if (can(me, "team.assign_creators")) {
       let unassigned = 0;

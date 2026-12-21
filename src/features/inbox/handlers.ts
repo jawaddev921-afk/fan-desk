@@ -5,7 +5,7 @@ import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler 
 import type { TeamPermission } from "../accounts/types.ts";
 import { requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { membershipOf, parsePermissions } from "../accounts/queries.ts";
-import { addFact, assignedCount, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
+import { addFact, assignedCount, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
@@ -301,4 +301,10 @@ export const takeOverChatHandler: Handler = async (ctx) => {
   const label = fan.nickname || fan.name || fan.username || fan.fan_id;
   await recordEvent(account.user_id, ctx.user.id, "chat.taken_over", `took over ${label}${fan.assigned_name ? ` from ${fan.assigned_name}` : " (nobody held it)"}`, { accountId: account.account_id, fanId: fan.fan_id, severity: "important" });
   return { ok: true };
+};
+
+/** Who held this chat before, for the manager strip. */
+export const assignmentHistoryHandler: Handler = async (ctx) => {
+  const { account, fan } = await fanOf(ctx);
+  return { events: await assignmentHistory(account.account_id, fan.fan_id) };
 };

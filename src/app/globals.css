@@ -767,7 +767,7 @@ dialog.modal.lg { width: min(960px, 96vw); }
 dialog.modal.drawer { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(540px, 100%); border-radius: 24px 0 0 24px; }
 dialog.modal::backdrop { background: var(--black-a65); backdrop-filter: blur(6px); }
 .modal-head { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--white-a10); }
-.modal-head h3 { margin: 0; flex: none; font-size: 18px; text-transform: none; letter-spacing: -0.01em; color: var(--text); }
+.modal-head h3 { margin: 0; flex: 0 1 auto; font-size: 18px; text-transform: none; letter-spacing: -0.01em; color: var(--text); }
 .modal-head .modal-x { margin-left: auto; padding: 6px; }
 .modal-body { flex: 1; overflow: auto; padding: 18px 22px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .modal-foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--white-a10); }
@@ -2055,6 +2055,7 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 /* The bell opens over the chat area (like SuperCreator's), so the chat list stays visible */
 .bell-wrap > .notif-pop { position: fixed; top: 72px; left: 388px; right: auto; width: 420px; max-height: calc(100dvh - 88px); display: flex; flex-direction: column; }
 .bell-wrap .notif-list { flex: 1; min-height: 0; max-height: none; }
+.bell-wrap .notif-head, .bell-wrap .notif-tabs { flex: none; }
 @media (max-width: 900px) { .bell-wrap > .notif-pop { left: 8px; right: 8px; width: auto; } }
 /* The filters panel scrolls inside itself on a short screen and keeps Apply Filters in view */
 .inbox-filters { max-height: calc(100dvh - 250px); }
@@ -2496,12 +2497,6 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .mass-sent { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .mass-sent li { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--white-a10); border-radius: 12px; background: var(--white-a03); }
 
-/* Chat assignment */
-.assign-pick { display: inline-flex; align-items: center; gap: 6px; }
-.assign-pick select { width: auto; field-sizing: content; background: transparent; color: inherit; border: 0; padding: 0 18px 0 0; font: inherit; max-width: 160px; }
-.assign-pick select::picker-icon { right: 0; width: 12px; height: 12px; }
-@supports not (appearance: base-select) { .assign-pick select option { color: #111; } }
-
 /* Bulk assign */
 .bulk-assign-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 10px; font-size: 12px; }
 .bulk-assign-bar button { padding: 4px 10px; font-size: 12px; }
@@ -2718,6 +2713,7 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 
 /* Team: Work reads at a glance: what is waiting (a number, three words, one button), then quiet cards */
 .team-page .tm-needs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.team-page .tm-needs:has(> li:nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); } /* four tiles make two rows of two, never three and one */
 @media (max-width: 960px) { .team-page .tm-needs { grid-template-columns: 1fr; } } /* three tiles never leave one alone on a second row */
 .team-page .tm-need { display: flex; align-items: center; gap: 14px; padding: 16px; border: 1px solid var(--tm-line); border-left-width: 4px; border-radius: 14px; background: var(--surface-2); }
 .team-page .tm-need-bad { border-left-color: #f87171; }
@@ -2728,6 +2724,7 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .team-page .tm-need-warn .tm-need-icon { color: #fbbf24; }
 .team-page .tm-need-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14px; }
 .team-page .tm-card.tm-flash { border-color: #06b6d4; box-shadow: 0 0 0 2px rgb(6 182 212 / 0.45); transition: box-shadow 0.3s, border-color 0.3s; }
+.team-page .tm-alerts-sub { margin: 14px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--tm-muted); }
 .team-page .tm-need-count { font-size: 30px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--tm-text); }
 .team-page .tm-need-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 18px; border: 0; border-radius: 10px; background: linear-gradient(180deg, #22d3ee, #0ea5c4); color: #04202a; font-weight: 650; font-size: 14px; text-decoration: none; cursor: pointer; white-space: nowrap; list-style: none; }
 .team-page .tm-need-btn:hover { filter: brightness(1.08); }
