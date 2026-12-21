@@ -84,3 +84,17 @@ test("a long ledger is read in requests of 50, and a refresh reads only until a 
   assert.equal(fake.stats.ledgerCalls - before, 2); // the newest request has the new payment, the next is all known: stop (the third request is never made)
   assert.equal((await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM fan_payments WHERE account_id = ?", [ACCT]))!.n, 127);
 });
+
+test("an account that is not a creator has no ledger: it fails at once and is not asked again every minute", async () => {
+  fake.stats.ledgerNotCreator = true;
+  fake.stats.ledgerCalls = 0;
+  await db.run("UPDATE accounts SET pay_status = 'running', pay_cursor = NULL, pay_count = 0, pay_lease_until = NULL, pay_updated_at = ? WHERE account_id = ?", [Date.now(), ACCT]);
+  await inbox.runPaymentSteps({ paceMs: 0 });
+  assert.equal(fake.stats.ledgerCalls, 1);
+  const a = await acct();
+  assert.equal(a.pay_status, "failed");
+  assert.match(a.pay_error ?? "", /not a creator/);
+  await inbox.runPaymentSteps({ paceMs: 0 });
+  assert.equal(fake.stats.ledgerCalls, 1); // nothing more until the six-hour retry
+  fake.stats.ledgerNotCreator = false;
+});

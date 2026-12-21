@@ -202,7 +202,7 @@ export async function runPaymentSteps(opts: { paceMs?: number; budgetMs?: number
       try {
         await paymentStep(account, paceMs);
       } catch (err) {
-        const giveUp = Date.now() - (account.pay_updated_at ?? Date.now()) > GIVE_UP_AFTER_MS && account.pay_count === 0;
+        const giveUp = (err instanceof HttpError && err.status === 403) || (Date.now() - (account.pay_updated_at ?? Date.now()) > GIVE_UP_AFTER_MS && account.pay_count === 0); // a 403 never gets better by waiting a minute
         await recordPaymentError(account.account_id, err instanceof Error ? err.message : String(err), giveUp ? null : RETRY_MS);
       }
     }
@@ -214,7 +214,7 @@ export async function runPaymentSteps(opts: { paceMs?: number; budgetMs?: number
 async function paymentStep(account: Account, paceMs: number): Promise<void> {
   const api = await apiFor(account.user_id, "import");
   const r = await api.transactions(account.account_id, account.pay_cursor ?? undefined, PAY_PAGES);
-  if (!r.ok) throw new HttpError(502, `OFMAPI error: ${apiMessage(r)}`);
+  if (!r.ok) throw new HttpError(r.status === 403 ? 403 : 502, `OFMAPI error: ${apiMessage(r)}`); // 403: the account is not a creator, so it has no ledger
   const list: any[] = Array.isArray(r.body?.transactions) ? r.body.transactions : [];
   const rows = list.flatMap((t) => {
     const at = payStamp(t?.createdAt);

@@ -5,7 +5,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /** `ageDays` per conversation, newest first. Every conversation has two messages: the latest (that age) and one an hour before. */
 export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
-  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, vaultCalls: [] as string[] };
+  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, vaultCalls: [] as string[], ledgerNotCreator: false };
   const spend = new Map<number, number>(); // what the provider says each fan spent
   const subscribed = new Map<number, string>(); // when each fan subscribed (ISO)
   const hidden = new Set<number>(); // messages the sender removed
@@ -68,6 +68,7 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
     m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/transactions$/);
     if (m) { // the ledger, newest first; `ledger` is set by the test, 10 a page
       stats.ledgerCalls++;
+      if (stats.ledgerNotCreator) return json(403, { code: "account.not_creator", title: "This account is not a creator" });
       const from = Number(url.searchParams.get("cursor") ?? 0);
       const take = Math.max(1, Number(url.searchParams.get("pages") ?? 1)) * 10;
       const all = [...stats.ledger].sort((a, b) => b.at - a.at);
