@@ -57,7 +57,8 @@ export async function saveApiKey(userId: number, apiKey: string) {
   const existing = await getConnection(userId);
   if (existing) {
     // The old key's webhook belongs to the old key: remove it (best effort) so it does not keep delivering.
-    if (existing.webhook_id) await createOfmApi(decrypt(existing.key_enc)).deleteWebhook(existing.webhook_id).catch(() => {});
+    // An old key that cannot be unlocked any more (APP_SECRET changed) has nothing to remove: the new key still goes in.
+    if (existing.webhook_id) await Promise.resolve().then(() => createOfmApi(decrypt(existing.key_enc)).deleteWebhook(existing.webhook_id!)).catch(() => {});
     await updateConnectionKey(userId, { keyEnc: encrypt(key), last4: key.slice(-4), teamName: null, teamSlug: null, credits: null, webhookId: null });
   } else {
     await insertConnection(userId, {
