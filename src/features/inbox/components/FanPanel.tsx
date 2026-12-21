@@ -85,7 +85,7 @@ export function FanPanel({ fan, facts, flows, flowList, only, payments, messages
             <dt>Language</dt>
             <dd>
               <select aria-label="Language" value={fan.language ?? ""} onChange={(e) => void saveLanguage(e.target.value)}>
-                <option value="">No known language yet</option>
+                <option value="">Not set</option>
                 {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
               </select>
               {saved && <small className="muted"> Saved</small>}
