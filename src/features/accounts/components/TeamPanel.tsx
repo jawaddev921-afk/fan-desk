@@ -505,7 +505,7 @@ function GroupsPanel({ groups, members, reload }: { groups: TeamGroup[]; members
   });
 
   return (
-    <section className="tm-card" aria-labelledby="tm-groups-title">
+    <section className="tm-card" id="tm-groups" aria-labelledby="tm-groups-title">
       <div className="tm-card-head tm-card-title">
         <span className="tm-group-icon" aria-hidden="true"><UsersIcon /></span>
         <div className="grow">
