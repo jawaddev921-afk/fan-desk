@@ -104,6 +104,10 @@ export async function recentMessages(accountId: string, fanId: string, limit = 3
 export const getStoredMedia = (accountId: string, messageId: number) =>
   db.one<{ fan_id: string; of_id: string | null; media: StoredMedia[] | null }>("SELECT fan_id, of_id, media FROM messages WHERE account_id = ? AND id = ?", [accountId, messageId]);
 
+/** Who holds the chat a stored message belongs to (null: nobody, or no such message). */
+export const holderOfMessage = async (accountId: string, messageId: number): Promise<number | null> =>
+  (await db.one<{ assigned_user_id: number | null }>("SELECT f.assigned_user_id FROM messages m JOIN fans f ON f.account_id = m.account_id AND f.fan_id = m.fan_id WHERE m.account_id = ? AND m.id = ?", [accountId, messageId]))?.assigned_user_id ?? null;
+
 /** The stored messages of one chat that have media (to tell which of them the provider no longer lists). */
 export const messagesWithMedia = (accountId: string, fanId: string) =>
   db.all<{ of_id: string | null; media: StoredMedia[] }>("SELECT of_id, media FROM messages WHERE account_id = ? AND fan_id = ? AND of_id IS NOT NULL AND media IS NOT NULL", [accountId, fanId]);
@@ -215,14 +219,16 @@ export const setLanguage = (accountId: string, fanId: string, language: string |
   db.run("UPDATE fans SET language = ? WHERE account_id = ? AND fan_id = ?", [language?.trim().slice(0, 40) || null, accountId, fanId]);
 
 /** The raw events of an account the bell lists: paid-for PPVs and tips (messages), new subscribers and the chats a person took over. */
-export async function notificationRows(accountId: string) {
+export async function notificationRows(accountId: string, holderId: number | null) {
   const name = "COALESCE(f.nickname, f.name, f.username, f.fan_id)";
+  const mine = holderId === null ? "" : " AND f.assigned_user_id = ?"; // a chatter hears only about the chats they hold
+  const args = holderId === null ? [accountId] : [accountId, holderId];
   const [paid, subs, handed] = await Promise.all([
     db.all<{ id: number; fan_id: string; who: string; price: number | null; text: string; at: number; direction: string }>(
       `SELECT m.id, m.fan_id, ${name} AS who, m.price, m.text, m.created_at AS at, m.direction FROM messages m JOIN fans f ON f.account_id = m.account_id AND f.fan_id = m.fan_id
-       WHERE m.account_id = ? AND ((m.direction = 'out' AND m.opened AND m.price > 0) OR m.text LIKE '[tip]%') ORDER BY m.created_at DESC LIMIT 100`, [accountId]),
-    db.all<{ fan_id: string; who: string; at: number }>(`SELECT f.fan_id, ${name} AS who, f.subscribed_at AS at FROM fans f WHERE f.account_id = ? AND f.subscribed_at IS NOT NULL ORDER BY f.subscribed_at DESC LIMIT 50`, [accountId]),
-    db.all<{ fan_id: string; who: string; reason: string; at: number }>(`SELECT f.fan_id, ${name} AS who, f.handoff_reason AS reason, COALESCE(f.last_message_at, 0) AS at FROM fans f WHERE f.account_id = ? AND f.mode = 'human' AND f.handoff_reason IS NOT NULL ORDER BY f.last_message_at DESC NULLS LAST LIMIT 100`, [accountId]),
+       WHERE m.account_id = ?${mine} AND ((m.direction = 'out' AND m.opened AND m.price > 0) OR m.text LIKE '[tip]%') ORDER BY m.created_at DESC LIMIT 100`, args),
+    db.all<{ fan_id: string; who: string; at: number }>(`SELECT f.fan_id, ${name} AS who, f.subscribed_at AS at FROM fans f WHERE f.account_id = ?${mine} AND f.subscribed_at IS NOT NULL ORDER BY f.subscribed_at DESC LIMIT 50`, args),
+    db.all<{ fan_id: string; who: string; reason: string; at: number }>(`SELECT f.fan_id, ${name} AS who, f.handoff_reason AS reason, COALESCE(f.last_message_at, 0) AS at FROM fans f WHERE f.account_id = ?${mine} AND f.mode = 'human' AND f.handoff_reason IS NOT NULL ORDER BY f.last_message_at DESC NULLS LAST LIMIT 100`, args),
   ]);
   return { paid, subs, handed };
 }

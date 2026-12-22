@@ -9,7 +9,7 @@ import { checkVeniceKey, veniceClient, type VeniceClient } from "../../lib/integ
 import { VENICE_MODELS } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
 import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget } from "./types.ts";
-import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account } from "./queries.ts";
+import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
 import { defaultSettings } from "./schema.ts";
 
 /** Events we ask OFMAPI to deliver. The inbox feature knows how to handle each of them. */
@@ -320,6 +320,15 @@ export type MemberPatch = {
 };
 
 /** Change one team member: approve a pending request, or edit role, accounts, name, tags, commission and hourly rate. */
+/** Pay is private: the viewer sees their own and that of the people they may manage; for anyone else it is null. */
+export async function hidePay(viewerId: number, ownerId: number, members: TeamMember[]) {
+  const actor = await actorPerms(viewerId, ownerId);
+  return Promise.all(members.map(async (m) => {
+    const seen = m.user_id === viewerId || (await assertCanTouchMember(actor, ownerId, m.user_id, { role: m.role, permissions: JSON.stringify(m.permissions) }).then(() => true, () => false));
+    return seen ? m : { ...m, commission_pct: null, hourly_rate: null };
+  }));
+}
+
 export async function patchMember(ownerId: number, userId: number, patch: MemberPatch, actorId = ownerId): Promise<void> {
   const actor = await actorPerms(actorId, ownerId);
   if (!actor.owner && actorId === userId) throw new HttpError(403, "You do not have permission for that.");
@@ -333,6 +342,15 @@ export async function patchMember(ownerId: number, userId: number, patch: Member
     ...(patch.commissionPct !== undefined ? { commissionPct: patch.commissionPct } : {}),
     ...(patch.hourlyRate !== undefined ? { hourlyRate: patch.hourlyRate } : {}),
   };
+  const saveProfile = async () => {
+    if (!Object.keys(profile).length) return;
+    await updateMemberProfile(ownerId, userId, profile);
+    const pay = [
+      patch.commissionPct !== undefined && patch.commissionPct !== existing.commission_pct && `commission ${existing.commission_pct}% to ${patch.commissionPct}%`,
+      patch.hourlyRate !== undefined && patch.hourlyRate !== existing.hourly_rate && `hourly rate $${existing.hourly_rate} to $${patch.hourlyRate}`,
+    ].filter(Boolean);
+    if (pay.length) await logTeam(ownerId, actorId, "member.pay", `${await userLabel(userId)}: ${pay.join(", ")}`, { severity: "important" });
+  };
   const needsProfile = patch.role !== undefined || patch.permissions !== undefined || patch.displayName !== undefined || patch.tags !== undefined || patch.commissionPct !== undefined || patch.hourlyRate !== undefined;
   if (accounts !== undefined) assertHas(actor, "team.assign_creators");
   if (needsProfile) assertHas(actor, existing.status === "pending" ? ["team.approve_remove_members", "team.edit_member_settings"] : "team.edit_member_settings");
@@ -341,7 +359,7 @@ export async function patchMember(ownerId: number, userId: number, patch: Member
     if (!accounts.length) throw new HttpError(400, "Pick at least one account.");
     const name = roleNameOf(patch.role ?? (existing.role || "Chatter"));
     await approveMember(ownerId, userId, accounts, name, patch.permissions, actorId);
-    if (Object.keys(profile).length) await updateMemberProfile(ownerId, userId, profile);
+    await saveProfile();
     return;
   }
   if (patch.role !== undefined) {
@@ -364,8 +382,8 @@ export async function patchMember(ownerId: number, userId: number, patch: Member
     await setMemberRole(ownerId, userId, existing.role, ordered);
   }
   if (accounts !== undefined) await setMemberAccounts(userId, accounts);
-  if (Object.keys(profile).length) await updateMemberProfile(ownerId, userId, profile);
-  const changed = [patch.role !== undefined && "role", patch.permissions !== undefined && "permissions", accounts !== undefined && "accounts", Object.keys(profile).length > 0 && "profile"].filter(Boolean);
+  await saveProfile();
+  const changed = [patch.role !== undefined && "role", patch.permissions !== undefined && "permissions", accounts !== undefined && "accounts", (patch.displayName !== undefined || patch.tags !== undefined) && "profile"].filter(Boolean);
   if (changed.length) await logTeam(ownerId, actorId, "member.updated", `${await userLabel(userId)}: ${changed.join(", ")} changed`);
 }
 
@@ -378,8 +396,9 @@ async function logTeam(ownerId: number, actorId: number | null, action: string, 
 /** For higher features (inbox, assistant): record a chat event such as an escalation or an alert, with a severity the roles' notification levels read. */
 export const recordEvent = logTeam;
 
-export async function teamActivity(ownerId: number): Promise<TeamActivityItem[]> {
-  return (await activityOf(ownerId, 100)).map((r) => ({ id: r.id, actor: r.actor, action: r.action, detail: r.detail, at: Number(r.created_at), severity: r.severity === "critical" || r.severity === "important" ? r.severity : "info", accountId: r.account_id, fanId: r.fan_id }));
+/** Pay changes (`member.pay`) are listed only for the owner and for whoever made them. */
+export async function teamActivity(ownerId: number, viewerId = ownerId): Promise<TeamActivityItem[]> {
+  return (await activityOf(ownerId, viewerId, 100)).map((r) => ({ id: r.id, actor: r.actor, action: r.action, detail: r.detail, at: Number(r.created_at), severity: r.severity === "critical" || r.severity === "important" ? r.severity : "info", accountId: r.account_id, fanId: r.fan_id }));
 }
 
 /** A member's own numbers (any active member may read their own): replies sent in 7 and 30 days, and the chats they hold. */
@@ -696,7 +715,13 @@ export async function updateTeamRole(ownerId: number, roleId: number, patch: { n
     await setRolePermissions(ownerId, roleId, nextPermissions);
     await syncMembersOfRole(ownerId, nextName, nextPermissions);
   }
-  await logTeam(ownerId, actorId, "role.updated", nextName !== role.name ? `Role ${role.name} renamed to ${nextName}` : `Role ${nextName}: permissions changed`);
+  const before = parsePermissions(role.permissions);
+  const changes = [
+    nextName !== role.name && `renamed from ${role.name}`,
+    ...nextPermissions.filter((p) => !before.includes(p)).map((p) => `+${p}`),
+    ...before.filter((p) => !nextPermissions.includes(p)).map((p) => `-${p}`),
+  ].filter(Boolean);
+  if (changes.length) await logTeam(ownerId, actorId, "role.updated", `Role ${nextName}: ${changes.join(", ")}`);
   return { id: roleId, name: nextName, permissions: nextPermissions, builtin: role.builtin };
 }
 
@@ -730,6 +755,19 @@ async function mayDo(userId: number, permission: TeamPermission): Promise<boolea
   const m = await membershipOf(userId);
   if (!m) return true;
   return m.status === "active" && parsePermissions(m.permissions).includes(permission);
+}
+
+/** A chatter works only the chats given to them: their user id when that limit applies, null for everyone else. */
+export async function ownChatsOnly(userId: number): Promise<number | null> {
+  const m = await membershipOf(userId);
+  if (m?.status !== "active") return null; // the owner; a pending member is refused by requireAccountAccess
+  const perms = parsePermissions(m.permissions);
+  return perms.includes("team.assign_creators") || perms.includes("workspace.all_creators") ? null : userId;
+}
+
+/** 404 when this person may only open their own chats and this one is not theirs. */
+export async function assertOwnChat(userId: number, heldBy: number | null | undefined): Promise<void> {
+  if ((await ownChatsOnly(userId)) !== null && heldBy !== userId) throw new HttpError(404, "Not found");
 }
 
 /** Chatters answer chats. Someone who may only take a chat over (a Supervisor) answers it once it is theirs. */

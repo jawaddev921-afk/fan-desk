@@ -3,9 +3,8 @@ import "server-only";
 import { z } from "zod";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import type { TeamPermission } from "../accounts/types.ts";
-import { requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
-import { membershipOf, parsePermissions } from "../accounts/queries.ts";
-import { addFact, assignedCount, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
+import { assertOwnChat, ownChatsOnly, requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
+import { addFact, holderOfMessage, assignedCount, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
@@ -15,10 +14,7 @@ import { fetchMedia, handleWebhook, handoffSummary, notificationsOf, refreshConv
 async function fanOf(ctx: Ctx, permission: TeamPermission = "inbox.view") {
   const account = await requireAccountAccess(ctx, permission);
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  const member = await membershipOf(ctx.user.id);
-  const perms = member?.status === "active" ? parsePermissions(member.permissions) : null;
-  const restricted = !!member && member.status === "active" && !perms?.includes("team.assign_creators") && !perms?.includes("workspace.all_creators");
-  if (restricted && fan.assigned_user_id !== ctx.user.id) throw new HttpError(404, "Not found");
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   return { account, fan };
 }
 
@@ -89,6 +85,7 @@ export const mediaHandler: Handler = async (ctx) => {
   const messageId = Number(ctx.url.searchParams.get("message"));
   const mediaId = ctx.url.searchParams.get("media") ?? "";
   if (!Number.isInteger(messageId) || !mediaId) throw new HttpError(404, "Not found");
+  await assertOwnChat(ctx.user.id, await holderOfMessage(account.account_id, messageId));
   const res = await fetchMedia(account, messageId, mediaId);
   if (!res?.body) throw new HttpError(404, "Media not available");
   const type = res.headers.get("content-type") ?? "";
@@ -172,7 +169,7 @@ export const nicknameHandler: Handler = async (ctx) => {
   return { ok: true };
 };
 
-export const notificationsHandler: Handler = async (ctx) => notificationsOf((await requireAccountAccess(ctx)).account_id);
+export const notificationsHandler: Handler = async (ctx) => notificationsOf((await requireAccountAccess(ctx)).account_id, await ownChatsOnly(ctx.user.id));
 
 const AssignBody = z.object({
   fanIds: z.array(z.string().min(1).max(120)).min(1).max(500),

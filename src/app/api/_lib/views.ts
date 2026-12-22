@@ -3,7 +3,7 @@ import { isAvatarUrl } from "@/features/inbox/schema.ts";
 import { accessibleAccounts, accountsOfUser, getConnection, membersOf, membershipOf, parsePermissions, type Account } from "@/features/accounts/queries.ts";
 import { TEAM_PERMISSIONS, type AccountView, type MeView } from "@/features/accounts/types.ts";
 import { IMPORT_DAILY_CALLS, parseSettings } from "@/features/accounts/schema.ts";
-import { aiKeyInfo, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
+import { aiKeyInfo, assertOwnChat, ownChatsOnly, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
 import { outboxOfFan, pendingByFan, pendingCount } from "@/features/assistant/queries.ts";
 import { FAN_SORTS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, listFans, recentMessages, spendTopPercent } from "@/features/inbox/queries.ts";
 import { userNames } from "@/features/auth/queries.ts";
@@ -82,19 +82,14 @@ export const fansHandler: Handler = async (ctx): Promise<FanRow[]> => {
   const assigned = q.get("assigned") === "unassigned" || q.get("assigned") === "me" || q.get("assigned") === "any" ? q.get("assigned") as "unassigned" | "me" | "any" : undefined;
   const assignedToRaw = q.get("assignedTo");
   const assignedTo = assignedToRaw && Number.isFinite(Number(assignedToRaw)) ? Number(assignedToRaw) : undefined;
-  const member = await membershipOf(ctx.user.id);
-  const perms = member?.status === "active" ? parsePermissions(member.permissions) : null;
-  const restricted = !!member && member.status === "active" && !perms?.includes("team.assign_creators") && !perms?.includes("workspace.all_creators");
+  const restricted = (await ownChatsOnly(ctx.user.id)) !== null;
   return (await listFans(account.account_id, { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", sort: FAN_SORTS.find((k) => k === q.get("sort")), unreadFirst: q.get("unreadFirst") === "1", assigned: restricted ? "me" : assigned, assignedTo: (restricted || assigned === "me") ? ctx.user.id : assignedTo })).map((f) => ({ ...f, pending: pending.get(f.fan_id) ?? 0 }));
 };
 
 export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const account = await requireAccountAccess(ctx);
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  const member = await membershipOf(ctx.user.id);
-  const perms = member?.status === "active" ? parsePermissions(member.permissions) : null;
-  const restricted = !!member && member.status === "active" && !perms?.includes("team.assign_creators") && !perms?.includes("workspace.all_creators");
-  if (restricted && fan.assigned_user_id !== ctx.user.id) must(null);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   const outbox = await outboxOfFan(account.account_id, fan.fan_id);
   const approver = new Map(outbox.filter((o) => o.of_message_id && o.approved_by).map((o) => [o.of_message_id!, o.approved_by!]));
   const names = await userNames([...new Set(approver.values())]);

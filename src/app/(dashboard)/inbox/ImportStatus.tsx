@@ -31,7 +31,7 @@ export function ImportStatus() {
   const until = g.pausedUntil && g.pausedUntil < Date.now() + FOR_GOOD ? ` until ${new Date(g.pausedUntil).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "";
   const state = paused ? { tone: "warn", chip: "Paused", text: `${g.reason ?? "To keep the account safe"}${until}`.replace(/\.$/, ""), button: <button className="primary" disabled={busy} onClick={() => void act("resume")}>Resume</button> }
     : stopped ? { tone: "warn", chip: "Stopped", text: /paused by you/i.test(account.sync.error ?? "") ? "It was paused" : (account.sync.error ?? "An error").replace(/\.$/, ""), button: <button className="primary" disabled={busy} onClick={() => void sync()}>{busy ? "Syncing…" : "Sync again"}</button> }
-    : { tone: "", chip: "Importing", text: "Reading slowly to keep the account safe", button: <button className="ghost" disabled={busy} onClick={() => void act("pause")}>Pause</button> };
+    : { tone: "", chip: "Importing", text: "Reading slowly to keep the account safe", button: <button disabled={busy} onClick={() => void act("pause")}>Pause</button> };
 
   return (
     <div className={`imp${state.tone ? ` imp-${state.tone}` : ""}`} role="status">

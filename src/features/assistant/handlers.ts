@@ -4,8 +4,8 @@ import { after } from "next/server";
 import { config } from "../../lib/config.ts";
 import { safeEqual } from "../../lib/crypto.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
-import { accessibleAccount, membershipOf, parsePermissions } from "../accounts/queries.ts";
-import { assertMayReply, escalationReasons, requireAccountAccess, requireConnection } from "../accounts/service.ts";
+import { accessibleAccount } from "../accounts/queries.ts";
+import { assertMayReply, assertOwnChat, escalationReasons, requireAccountAccess, requireConnection } from "../accounts/service.ts";
 import { purgeExpiredSessions, rateLimit } from "../auth/service.ts";
 import { getFan, setAssigned, setFanMode } from "../inbox/queries.ts";
 import { z } from "zod";
@@ -30,7 +30,7 @@ export const approveHandler: Handler = async (ctx) => {
   const edited = (parseBody(ApproveBody, await ctx.json()).text ?? "").trim();
   checkLength(edited);
   const fan = await getFan(item.account_id, item.fan_id);
-  if (fan) await assertAssigned(ctx.user.id, fan);
+  if (fan) await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   if (item.source === "assistant" && fan?.mode === "human") throw new HttpError(409, "This fan was handed to a human; reply as a human instead.");
   await store.approveDraft(item.id, edited || null, ctx.user.id);
   return { ok: true };
@@ -40,17 +40,10 @@ export const rejectHandler: Handler = async (ctx) => {
   const item = await ownedItem(ctx);
   if (!["draft", "unknown", "failed"].includes(item.status)) throw new HttpError(409, `Cannot reject an item that is ${item.status}`);
   const fan = await getFan(item.account_id, item.fan_id);
-  if (fan) await assertAssigned(ctx.user.id, fan);
+  if (fan) await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   await store.rejectItem(item.id);
   return { ok: true };
 };
-
-async function assertAssigned(userId: number, fan: { assigned_user_id?: number | null }) {
-  const member = await membershipOf(userId);
-  const perms = member?.status === "active" ? parsePermissions(member.permissions) : null;
-  const restricted = !!member && member.status === "active" && !perms?.includes("team.assign_creators") && !perms?.includes("workspace.all_creators");
-  if (restricted && fan.assigned_user_id !== userId) throw new HttpError(404, "Not found");
-}
 
 export const usageHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, ["izzy.chat_monitoring", "izzy.setup_settings"]);
@@ -72,7 +65,7 @@ export const escalationReasonsHandler: Handler = async (ctx) => {
 export const regenerateHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, "jazz.use");
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertAssigned(ctx.user.id, fan);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   if (fan.mode === "human") throw new HttpError(409, "This fan is with a human. Hand back to the AI first.");
   await store.scheduleReply(account.account_id, fan.fan_id, 0);
   return { ok: true };
@@ -81,7 +74,7 @@ export const regenerateHandler: Handler = async (ctx) => {
 export const replyHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, ["inbox.reply", "inbox.take_over"]);
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertAssigned(ctx.user.id, fan);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   // Chatters answer chats. Someone who may only take a chat over answers it only once it is theirs.
   await assertMayReply(ctx.user.id, fan.assigned_user_id ?? null);
   const body = parseBody(ReplyBody, await ctx.json());
@@ -132,7 +125,7 @@ export const fillFactsHandler: Handler = async (ctx) => {
   await rateLimit(`facts:${ctx.user.id}`, 20, 10 * 60 * 1000, "Too many tries. Wait a few minutes.");
   const account = await requireAccountAccess(ctx, "jazz.use");
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertAssigned(ctx.user.id, fan);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   return fillFacts(account.account_id, fan.fan_id);
 };
 
@@ -141,7 +134,7 @@ export const quickFactsHandler: Handler = async (ctx) => {
   await rateLimit(`facts:${ctx.user.id}`, 20, 10 * 60 * 1000, "Too many tries. Wait a few minutes.");
   const account = await requireAccountAccess(ctx, "jazz.use");
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertAssigned(ctx.user.id, fan);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   return quickFacts(account.account_id, fan.fan_id);
 };
 
@@ -156,6 +149,6 @@ export const writeHandler: Handler = async (ctx) => {
   await rateLimit(`write:${ctx.user.id}`, 30, 10 * 60 * 1000, "Too many tries. Wait a few minutes.");
   const account = await requireAccountAccess(ctx, "jazz.use");
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertAssigned(ctx.user.id, fan);
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   return writeForFan(account.account_id, fan.fan_id, parseBody(WriteBody, await ctx.json()));
 };

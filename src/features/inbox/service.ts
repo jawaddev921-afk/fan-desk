@@ -690,8 +690,8 @@ export function requireFanId(raw: string | undefined): string {
 const NEW_SUBSCRIBER_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Sales and tips, new subscribers and the chats a person took over, newest first. */
-export async function notificationsOf(accountId: string): Promise<NotificationView[]> {
-  const { paid, subs, handed } = await notificationRows(accountId);
+export async function notificationsOf(accountId: string, holderId: number | null = null): Promise<NotificationView[]> {
+  const { paid, subs, handed } = await notificationRows(accountId, holderId);
   const out: NotificationView[] = [];
   for (const p of paid) {
     const note = readMessage(p.text);

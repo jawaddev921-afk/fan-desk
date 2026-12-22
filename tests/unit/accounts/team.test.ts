@@ -397,3 +397,53 @@ test("chatters answer chats: no other built-in role may reply, notes or approve,
   assert.match(log.detail, /took over Fan 5001 from Cara/);
   await svc.assertMayReply(sue, fan!.assigned_user_id); // now she may answer it
 });
+
+test("a chatter hears about and opens media of their own chats only; the owner of everything", async () => {
+  const inboxH = await import("../../../src/features/inbox/handlers.ts");
+  const A20 = "acct_tttttttttttttttttttttt";
+  await q.insertAccount(A20, owner, "a20", "A20", "{}");
+  await db.run("INSERT INTO users (email, pw_hash, name, created_at) VALUES ('scope@t.test','x','Scope',1)");
+  const u = await id("scope@t.test");
+  await svc.joinTeam(u, await svc.teamInvite(owner));
+  await svc.approveMember(owner, u, [A20], "Chatter");
+  for (const [fan, holder] of [["7001", u], ["7002", null]] as const) {
+    await db.run("INSERT INTO fans (account_id, fan_id, name, last_message_at, assigned_user_id, subscribed_at, mode, handoff_reason) VALUES (?, ?, ?, 1000, ?, ?, 'human', 'Tip')", [A20, fan, `Fan ${fan}`, holder, Date.now()]);
+    await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, price, opened, created_at) VALUES (?, ?, 'out', 'human', 'set', 20, true, 1000)", [A20, fan]);
+  }
+  const ctx = (userId: number, url = "http://x/") => ({ user: { id: userId, email: "", name: null }, params: { accountId: A20 }, url: new URL(url) }) as never;
+  const heard = async (userId: number) => [...new Set(((await inboxH.notificationsHandler(ctx(userId))) as { fanId: string }[]).map((n) => n.fanId))].sort();
+  assert.deepEqual(await heard(u), ["7001"]);
+  assert.deepEqual(await heard(owner), ["7001", "7002"]);
+  const msg = async (fan: string) => (await db.one<{ id: number }>("SELECT id FROM messages WHERE account_id = ? AND fan_id = ?", [A20, fan]))!.id;
+  const scope = async (userId: number, fan: string) => svc.assertOwnChat(userId, await (await import("../../../src/features/inbox/queries.ts")).holderOfMessage(A20, await msg(fan)));
+  await scope(u, "7001");
+  await scope(owner, "7002");
+  await assert.rejects(async () => inboxH.mediaHandler(ctx(u, `http://x/?message=${await msg("7002")}&media=1`)), /Not found/);
+});
+
+test("pay: hidden from peers and those below, logged with old and new values, and the log line is private too", async () => {
+  await db.run("INSERT INTO users (email, pw_hash, name, created_at) VALUES ('ptm@t.test','x','Ptm',1), ('psu@t.test','x','Psu',1), ('pch@t.test','x','Pch',1)");
+  const [tm, su, ch] = [await id("ptm@t.test"), await id("psu@t.test"), await id("pch@t.test")];
+  const A21 = "acct_uuuuuuuuuuuuuuuuuuuuuu";
+  await q.insertAccount(A21, owner, "a21", "A21", "{}");
+  for (const [u, role] of [[tm, "Team Manager"], [su, "Supervisor"], [ch, "Chatter"]] as const) {
+    await svc.joinTeam(u, await svc.teamInvite(owner));
+    await svc.approveMember(owner, u, [A21], role);
+    await svc.patchMember(owner, u, { commissionPct: 10, hourlyRate: 5 });
+  }
+  const seen = async (viewer: number) => new Map((await svc.hidePay(viewer, owner, await q.membersOf(owner))).map((m) => [m.user_id, m.commission_pct]));
+  const asTm = await seen(tm);
+  assert.deepEqual([asTm.get(tm), asTm.get(ch), asTm.get(su)], [10, 10, null]);
+  assert.equal((await seen(owner)).get(su), 10);
+
+  await svc.patchMember(owner, su, { commissionPct: 15, hourlyRate: 5 });
+  const pay = (rows: { action: string; detail: string }[]) => rows.filter((r) => r.action === "member.pay").map((r) => r.detail);
+  assert.match(pay(await svc.teamActivity(owner))[0]!, /commission 10% to 15%$/); // the unchanged hourly rate is not listed
+  assert.deepEqual(pay(await svc.teamActivity(owner, tm)), []);
+});
+
+test("a role change is logged with the permissions added and taken away", async () => {
+  const role = await svc.createTeamRole(owner, { name: "Logged", permissions: ["inbox.view"] });
+  await svc.updateTeamRole(owner, role.id, { permissions: ["library.use"] });
+  assert.equal((await svc.teamActivity(owner))[0]!.detail, "Role Logged: +library.use, -inbox.view");
+});

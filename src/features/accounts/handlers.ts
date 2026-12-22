@@ -5,7 +5,7 @@ import { HttpError, parseBody, type Handler } from "../../lib/http.ts";
 import { rateLimit } from "../auth/service.ts";
 import { createGroup, deleteGroup, groupsOf, membersOf, removedMembersOf, renameGroup, rolesOf, saveSettings, setGroupMembers, setGroupWeights } from "./queries.ts";
 import { AccountPatchSchema, JoinTeamBody, parseSettings, MemberPatchBody, RoleBody, RolePatchBody, SaveAiKeyBody, SaveKeyBody } from "./schema.ts";
-import { createTeamRole, deleteTeamRole, disconnect, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, updateTeamRole } from "./service.ts";
+import { createTeamRole, deleteTeamRole, disconnect, hidePay, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, updateTeamRole } from "./service.ts";
 
 const TEAM_MANAGE = ["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"] as const;
 
@@ -70,9 +70,9 @@ export const teamHandler: Handler = async ({ user }) => {
   } catch {
     invite = null;
   }
-  return { invite, members, removed, roles, groups };
+  return { invite, members: await hidePay(user.id, ownerId, members), removed: await hidePay(user.id, ownerId, removed), roles, groups };
 };
-export const teamActivityHandler: Handler = async ({ user }) => ({ items: await teamActivity(await requirePermission(user.id, "workspace.view_activity_log")) });
+export const teamActivityHandler: Handler = async ({ user }) => ({ items: await teamActivity(await requirePermission(user.id, "workspace.view_activity_log"), user.id) });
 export const teamPerformanceHandler: Handler = async ({ user }) => ({ rows: await teamPerformance(await requirePermission(user.id, "team.dashboard_analytics")) });
 export const teamInviteHandler: Handler = async ({ user }) => {
   const ownerId = await requirePermission(user.id, "team.approve_remove_members");

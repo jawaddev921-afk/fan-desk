@@ -1170,12 +1170,12 @@ dialog.modal.sm .modal-foot { border-top: 0; padding-top: 4px; }
 @media (prefers-reduced-motion: reduce) { .sk::after { animation: none; } }
 
 /* The inbox import card: one state, two bars, one button */
-.imp { margin: 10px; padding: 12px 14px; display: grid; gap: 10px; border-radius: 12px; background: var(--white-a04); border: 1px solid var(--white-a10); font-size: 13px; }
+.imp { margin: 10px; padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border-radius: 12px; background: var(--white-a04); border: 1px solid var(--white-a10); font-size: 13px; }
 .imp-warn { border-color: var(--amber-a22); background: var(--attn-soft); }
 .imp-head { display: flex; align-items: center; gap: 10px; }
 .imp-chip { flex: none; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--white-a08); color: var(--text); }
 .imp-warn .imp-chip { background: var(--amber-a22); }
-.imp-text { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.4; }
 .imp-head button { flex: none; padding: 5px 12px; }
 .imp-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 118px; align-items: center; gap: 10px; }
 .imp-label { color: var(--muted); }

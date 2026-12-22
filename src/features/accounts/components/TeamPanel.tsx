@@ -25,8 +25,8 @@ type Member = {
   permissions: TeamPermission[];
   account_ids: string[];
   tags: string[];
-  commission_pct: number;
-  hourly_rate: number;
+  commission_pct: number | null; // null = this viewer may not see it
+  hourly_rate: number | null;
   removed_at: number | null;
 };
 type TeamGroup = { id: number; owner_id: number; name: string; created_at: number; member_ids: number[]; weights?: { userId: number; weight: number }[] };
@@ -236,6 +236,7 @@ type RowProps = {
 
 function MemberRow({ m, mode, accounts, roles, knownTags, busy, onPatch, onRemove, onRestore, onApprove }: RowProps) {
   const { me } = useSession();
+  const { confirm } = useDialogs();
   const self = !!me && me.userId === m.user_id;
   const canApprove = can(me, "team.approve_remove_members");
   const canAssign = can(me, "team.assign_creators") || canApprove;
@@ -266,7 +267,7 @@ function MemberRow({ m, mode, accounts, roles, knownTags, busy, onPatch, onRemov
         {removed ? (
           <span className="tm-role-static disabled"><span>{m.role}</span><LockIcon /></span>
         ) : (
-          <RoleSelect value={m.role} roles={roles} onChange={(name) => { if (!canEditMember || self) return; void onPatch(m.user_id, { role: name }, "Role saved."); }} />
+          <RoleSelect value={m.role} roles={roles} onChange={(name) => { if (!canEditMember || self) return; void (async () => { if (!pending && !(await confirm(`Change ${m.name || m.email} from ${m.role} to ${name}? ${rolePurpose(name)}`, "Change role"))) return; await onPatch(m.user_id, { role: name }, "Role saved."); })(); }} />
         )}
       </td>
       <td data-label="Creator accounts">
@@ -284,14 +285,18 @@ function MemberRow({ m, mode, accounts, roles, knownTags, busy, onPatch, onRemov
         )}
       </td>
       <td className="tm-cell-num" data-label="Commission (%)">
-        {removed ? (
+        {m.commission_pct === null ? (
+          <span className="tm-num-static">Hidden</span>
+        ) : removed ? (
           <span className="tm-num-static">{m.commission_pct}%</span>
         ) : (
           <MoneyField value={m.commission_pct} kind="pct" label={`Commission (%) for ${whoOf(m)}`} onSave={(n) => { if (!canEditMember || self) return; void onPatch(m.user_id, { commissionPct: n }, "Commission saved."); }} />
         )}
       </td>
       <td className="tm-cell-num" data-label="Hourly rate ($)">
-        {removed ? (
+        {m.hourly_rate === null ? (
+          <span className="tm-num-static">Hidden</span>
+        ) : removed ? (
           <span className="tm-num-static">${m.hourly_rate}</span>
         ) : (
           <MoneyField value={m.hourly_rate} kind="rate" label={`Hourly rate ($) for ${whoOf(m)}`} onSave={(n) => void onPatch(m.user_id, { hourlyRate: n }, "Hourly rate saved.")} />

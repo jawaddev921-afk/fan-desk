@@ -179,7 +179,7 @@ export async function activateMember(ownerId: number, userId: number, accountIds
 }
 
 export const getMemberRow = (ownerId: number, userId: number) =>
-  db.one<{ user_id: number; status: "pending" | "active"; role: string; permissions: string }>("SELECT user_id, status, role, permissions FROM team_members WHERE user_id = ? AND owner_id = ? AND removed_at IS NULL", [userId, ownerId]);
+  db.one<{ user_id: number; status: "pending" | "active"; role: string; permissions: string; commission_pct: number; hourly_rate: number }>("SELECT user_id, status, role, permissions, commission_pct, hourly_rate FROM team_members WHERE user_id = ? AND owner_id = ? AND removed_at IS NULL", [userId, ownerId]);
 
 /** Like getMemberRow, but for a member who was removed (so they can be restored). */
 export const getRemovedMemberRow = (ownerId: number, userId: number) =>
@@ -590,10 +590,10 @@ export async function addActivity(ownerId: number, actorId: number | null, actio
   await db.run("INSERT INTO team_activity (owner_id, actor_id, action, detail, created_at, account_id, fan_id, severity) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [ownerId, actorId, action, detail.slice(0, 300), Date.now(), ev.accountId ?? null, ev.fanId ?? null, ev.severity ?? "info"]);
 }
 
-export const activityOf = (ownerId: number, limit: number) =>
+export const activityOf = (ownerId: number, viewerId: number, limit: number) =>
   db.all<{ id: number; action: string; detail: string; created_at: number; actor: string | null; severity: string; account_id: string | null; fan_id: string | null }>(
-    "SELECT a.id, a.action, a.detail, a.created_at, a.severity, a.account_id, a.fan_id, COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS actor FROM team_activity a LEFT JOIN users u ON u.id = a.actor_id LEFT JOIN team_members m ON m.user_id = a.actor_id AND m.owner_id = a.owner_id WHERE a.owner_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT ?",
-    [ownerId, limit],
+    "SELECT a.id, a.action, a.detail, a.created_at, a.severity, a.account_id, a.fan_id, COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS actor FROM team_activity a LEFT JOIN users u ON u.id = a.actor_id LEFT JOIN team_members m ON m.user_id = a.actor_id AND m.owner_id = a.owner_id WHERE a.owner_id = ? AND (a.action <> 'member.pay' OR a.owner_id = ? OR a.actor_id = ?) ORDER BY a.created_at DESC, a.id DESC LIMIT ?",
+    [ownerId, viewerId, viewerId, limit],
   );
 
 /** The "chat went to a person" events of one account since a time, newest first (the detail reads "<fan>: <reason>"). */
