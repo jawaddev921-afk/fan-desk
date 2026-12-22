@@ -478,15 +478,15 @@ const HOUR_MS = 60 * 60 * 1000;
 export async function startDuePayments(now = Date.now()): Promise<void> {
   await db.run(
     `UPDATE accounts SET pay_status = 'running', pay_cursor = NULL, pay_updated_at = ?, pay_lease_until = NULL, pay_error = NULL
-     WHERE (pay_status = 'idle' AND sync_status = 'done') OR (pay_status = 'done' AND pay_updated_at < ?) OR (pay_status = 'failed' AND pay_updated_at < ?)`,
+     WHERE (pay_status = 'idle' AND (sync_status = 'done' OR sync_cursor = 'history')) OR (pay_status = 'done' AND pay_updated_at < ?) OR (pay_status = 'failed' AND pay_updated_at < ?)`,
     [now, now - HOUR_MS, now - 6 * HOUR_MS],
   );
 }
-/** The running ledgers nobody is working on (not while the chats are imported: chats first). */
+/** The running ledgers nobody is working on: not while the first walk reads the active chats, but beside the history rounds (sync_cursor 'history'): money before old messages. */
 export const claimPayments = (leaseMs: number) =>
   db.all<Account>(
     `UPDATE accounts SET pay_lease_until = ? WHERE account_id IN (
-       SELECT account_id FROM accounts WHERE pay_status = 'running' AND sync_status <> 'running' AND (pay_lease_until IS NULL OR pay_lease_until < ?) AND (import_paused_until IS NULL OR import_paused_until < ?) AND NOT (import_day = ? AND import_calls >= ?)
+       SELECT account_id FROM accounts WHERE pay_status = 'running' AND (sync_status <> 'running' OR sync_cursor = 'history') AND (pay_lease_until IS NULL OR pay_lease_until < ?) AND (import_paused_until IS NULL OR import_paused_until < ?) AND NOT (import_day = ? AND import_calls >= ?)
        ORDER BY pay_updated_at LIMIT 3 FOR UPDATE SKIP LOCKED)
      RETURNING *`,
     [Date.now() + leaseMs, Date.now(), Date.now(), utcDay(), IMPORT_DAILY_CALLS],

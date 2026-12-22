@@ -120,6 +120,10 @@ const FRESH_MS = 6 * 60 * 60 * 1000; // only a fresh, newly-seen last message wa
 const MAX_CHATS = 50_000;
 const MESSAGE_PAGES_PER_CHAT = 3; // the live poll reads only the newest pages of a changed chat
 const PAGES_PER_VISIT = 100; // a chat is read this many pages (about 300 messages) at a time: short chats finish first, a long one goes on in the next round
+// The first walk makes the account usable fast: a chat with a message in the last 30 days gets its newest FIRST_VISIT_PAGES pages, a quieter one is only listed.
+// Everything else comes in the history rounds, where the payment ledger may already run beside it (claimPayments). A quiet fan who writes again: his newest messages are read when the chat is opened or before Jazz answers (refreshConversation).
+const ACTIVE_MS = 30 * 24 * 60 * 60 * 1000;
+const FIRST_VISIT_PAGES = 40;
 const HISTORY_RETRY_MS = 10 * 60_000; // a chat that returned nothing is tried again after this
 const HISTORY_PHASE = "history"; // sync_cursor once the inbox was walked: the chats still not read to their first message are read from our own list, smallest first
 const HISTORY_MAX_PAGES = 1000; // a safety stop for one chat in the full import (about 3000 messages)
@@ -297,7 +301,15 @@ async function syncStep(account: Account): Promise<void> {
     for (const chat of page) {
       const fan = fanOf(chat);
       if (!fan) continue;
-      const read = await readConversation(api, account, fan, chat, { deadline: startedAt + STEP_BUDGET_MS, maxPages: PAGES_PER_VISIT });
+      const lastAt = Date.parse(chat.lastMessageTime ?? "");
+      if (Number.isFinite(lastAt) && Date.now() - lastAt > ACTIVE_MS) {
+        await upsertFan(account.account_id, fan.id, { username: fan.username, name: fan.name, avatarUrl: typeof chat.avatar === "string" ? chat.avatar : null });
+        // read to the bottom before, yet its last message is not stored: the history rounds read it again
+        if (chat.lastMessageId != null && (await fanHistory(account.account_id, fan.id))?.history_done && !(await hasCompleteMessage(account.account_id, String(chat.lastMessageId)))) await setFanHistory(account.account_id, fan.id, null, false);
+        chats++;
+        continue;
+      }
+      const read = await readConversation(api, account, fan, chat, { deadline: startedAt + STEP_BUDGET_MS, maxPages: FIRST_VISIT_PAGES });
       if (!read.finished) {
         // out of time in the middle of a long chat: the next step starts at this page again (finished chats are skipped, this one goes on where it stopped)
         await saveSyncProgress(account.account_id, { cursor: pageCursor, chats: chatsBefore, messages: messagesBefore + read.imported, oldPages: 0, status: "running" });
