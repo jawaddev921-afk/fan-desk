@@ -79,7 +79,7 @@ export const FACTS_SCHEMA = {
   },
 } as const;
 
-/** The model's answer as clean facts: trimmed, short, at most 8 of each, nothing that is not text. Anything that is not the expected JSON gives none. */
+/** The model's answer as clean facts: trimmed, short, at most 10 of each, nothing that is not text. Anything that is not the expected JSON gives none. */
 export function parseFacts(content: string): { preferences: string[]; notes: { label: string; text: string }[] } {
   let data: any;
   try {
@@ -89,8 +89,8 @@ export function parseFacts(content: string): { preferences: string[]; notes: { l
   }
   const clean = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
   const empty = (t: string) => !t || /^[-–—.]+$/.test(t) || /^(none|nothing|no data|no info|n\/a|na|unknown|unspecified|not (mentioned|specified|known|stated|provided|available)|never mentioned)\b/i.test(t); // a small model fills every category it was told about: "None mentioned" is not a fact
-  const preferences = (Array.isArray(data?.preferences) ? data.preferences : []).map((p: unknown) => clean(p, 40)).filter((t: string) => !empty(t)).slice(0, 8);
-  const notes = (Array.isArray(data?.notes) ? data.notes : []).map((n: any) => ({ label: clean(n?.label, 30), text: clean(n?.text, 200) })).filter((n: { text: string }) => !empty(n.text)).slice(0, 8);
+  const preferences = (Array.isArray(data?.preferences) ? data.preferences : []).map((p: unknown) => clean(p, 40)).filter((t: string) => !empty(t)).slice(0, 10);
+  const notes = (Array.isArray(data?.notes) ? data.notes : []).map((n: any) => ({ label: clean(n?.label, 30), text: clean(n?.text, 200) })).filter((n: { text: string }) => !empty(n.text)).slice(0, 10);
   return { preferences, notes };
 }
 

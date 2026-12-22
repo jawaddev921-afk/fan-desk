@@ -57,7 +57,7 @@ test("parseFacts keeps clean, short facts and turns anything unexpected into non
   assert.deepEqual(schema.parseFacts(reply), { preferences: ["voice notes", "feet"], notes: [{ label: "Pets", text: "a dog called Moose" }] }); // the empty note is dropped
   assert.deepEqual(schema.parseFacts("not json"), { preferences: [], notes: [] });
   assert.deepEqual(schema.parseFacts(JSON.stringify({ preferences: "feet", notes: [{ text: 5 }] })), { preferences: [], notes: [] });
-  assert.equal(schema.parseFacts(JSON.stringify({ preferences: Array.from({ length: 20 }, (_, i) => `p${i}`), notes: [] })).preferences.length, 8);
+  assert.equal(schema.parseFacts(JSON.stringify({ preferences: Array.from({ length: 20 }, (_, i) => `p${i}`), notes: [] })).preferences.length, 10);
 });
 
 test("factsBlock is empty with no facts, and otherwise lists the notes and the likes for the writer", () => {
@@ -97,6 +97,19 @@ test("Fill with AI needs the owner's Venice key and enough chat, then stores wha
   assert.deepEqual(await fillFacts(A, "2"), { added: 0 }); // pressing it again adds nothing twice
   reply = "garbage";
   assert.deepEqual(await fillFacts(A, "2"), { added: 0 }); // a bad answer stores nothing and does not crash
+});
+
+test("the AI is shown what the fan did with each offer (paid, or passed) next to what he said", async () => {
+  reply = JSON.stringify({ preferences: ["boobs set"], notes: [{ label: "Spending", text: "called a $14.99 set too expensive" }] });
+  await inbox.upsertFan(A, "3", {});
+  await inbox.addMessage(A, "3", "in", "fan", "can you send me your boobs set", { ofId: "p1", createdAt: 1000 });
+  await inbox.addMessage(A, "3", "out", "assistant", "Here is my Boobs Set", { ofId: "p2", createdAt: 2000, price: 14.99, opened: false });
+  await inbox.addMessage(A, "3", "in", "fan", "this is too expensive", { ofId: "p3", createdAt: 3000 });
+  await inbox.addMessage(A, "3", "out", "creator", "my stories set then", { ofId: "p4", createdAt: 4000, price: 9.99, opened: true });
+  assert.deepEqual(await fillFacts(A, "3"), { added: 2 });
+  assert.match(seen, /Here is my Boobs Set \[offered at \$14\.99, not bought\]/);
+  assert.match(seen, /my stories set then \[he paid \$9\.99\]/);
+  assert.ok((await inbox.factsOf(A, "3")).some((f) => f.label === "Spending" && f.source === "ai"));
 });
 
 test("in development the local Ollama reads the chat when the owner has no Venice key", async () => {

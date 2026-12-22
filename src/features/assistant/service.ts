@@ -610,7 +610,12 @@ export function startAssistant({ loop }: { loop: boolean }): void {
 }
 
 // ---- Insights: "Fill with AI" reads one chat and notes what the FAN said about himself
-const FACTS_PROMPT = `You read a chat between a fan and a creator on OnlyFans. Note lasting facts about the FAN only, never about the creator, and only what the fan himself said or clearly showed: job, hobbies, city or time zone, pets, family, birthdays, how he feels about prices, anything he asked not to be sent. Short labelled notes (a label of 1-2 words and one short sentence), at most 8, and at most 8 preference tags for what he likes (a few words each). Do not guess and do not invent. Only list a category if the fan actually said something about it: leave out every category he did not mention, and never write "none", "unknown" or "not mentioned". If the chat shows nothing, answer with empty lists.`;
+const FACTS_PROMPT = `You read a chat between a fan and a creator on OnlyFans, so that the team knows the fan: who he is, what he wants, how he spends. Write down everything in the chat that helps to talk to him or to sell to him, about the FAN only, never about the creator.
+
+Notes (a label of 1-2 words and one short sentence, at most 10). Use what he SAID and what he DID. Lines in square brackets are what he did: "[he paid $X]" means he bought what was offered, "[offered at $X, not bought]" means he did not, "[tip]" is a tip. Good notes cover: what he asks for or keeps coming back to (Wants), how he treats prices (Spending: buys or refuses, what he called too expensive, what he can afford), who he is (age, job, city or time zone, family, pets, birthdays, plans, health, hobbies), how he talks and what mood he is in (Mood), and anything he asked not to be sent or said (Avoid).
+Preferences: at most 10 short tags (a few words each) for what he likes or asks for, in his own terms.
+
+Rules: only what the chat shows. Do not guess and do not invent. A fact must be true of him in this chat, with the right number or name. Leave out every category the chat says nothing about, and never write "none", "unknown" or "not mentioned". If the chat shows nothing, answer with empty lists.`;
 
 /** One JSON answer from the local Ollama (development only, no key needed). */
 async function ollamaJson(system: string, user: string, schema: object): Promise<{ content: string; input: number; output: number }> {
@@ -637,7 +642,8 @@ export async function fillFacts(accountId: string, fanId: string): Promise<{ add
   // A small local model takes what the fan says about HER (her trips, her sister, "you pimp") for facts about him. It is shown only the fan's sentences about himself, and nothing is asked of it when there are none.
   const mine = selfSentences(fanTexts, creatorWords);
   if (!client && !mine.length) return { added: 0 };
-  const chat = client ? history.map((m) => `${m.direction === "in" ? "FAN" : "CREATOR"}: ${m.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n") : mine.map((t) => `FAN: ${t}`).join("\n");
+  const bought = (m: Message) => (m.price && m.price > 0 ? (m.opened ? ` [he paid $${m.price}]` : ` [offered at $${m.price}, not bought]`) : ""); // what he did with an offer, so the AI sees how he spends and not only what he says
+  const chat = client ? history.map((m) => `${m.direction === "in" ? "FAN" : "CREATOR"}: ${m.text.replace(/\s+/g, " ").slice(0, 400)}${bought(m)}`).join("\n") : mine.map((t) => `FAN: ${t}`).join("\n");
   let out;
   try {
     out = client ? await client.chat(FACTS_PROMPT, chat.slice(-12000), FACTS_SCHEMA) : await ollamaJson(FACTS_PROMPT, chat.slice(-6000), FACTS_SCHEMA);
