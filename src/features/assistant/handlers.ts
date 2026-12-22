@@ -13,7 +13,7 @@ import { runListSyncs, runSpendFill } from "../creator/service.ts";
 import { purgeOldData, requireFanId, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import { ApproveBody, ReplyBody } from "./schema.ts";
-import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
+import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runAutoFacts, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
 
 /** The outbox item named in the URL, only if its account belongs to the logged-in user or is assigned to them as a chatter. */
 async function ownedItem(ctx: Ctx) {
@@ -104,7 +104,7 @@ export const cronTickHandler: PublicHandler = async ({ req }) => {
   if (!secret) return new Response("not found", { status: 404 });
   if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${secret}`)) return new Response("unauthorized", { status: 401 });
   const work = async () => {
-    await Promise.all([runWorkerTick(), runSyncSteps(), runInboxPolls(), runListSyncs(), runSpendFill(), runRosterSteps({ budgetMs: 45_000 }), runPaymentSteps({ budgetMs: 45_000 })]); // a long import must not delay sends, so they run side by side
+    await Promise.all([runWorkerTick(), runSyncSteps(), runInboxPolls(), runListSyncs(), runSpendFill(), runRosterSteps({ budgetMs: 45_000 }), runPaymentSteps({ budgetMs: 45_000 }), runAutoFacts()]); // a long import must not delay sends, so they run side by side
     if (new Date().getUTCMinutes() === 0) {
       await purgeExpiredSessions();
       await purgeOldData();

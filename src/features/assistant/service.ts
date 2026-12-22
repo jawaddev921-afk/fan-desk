@@ -7,6 +7,7 @@ import { config } from "../../lib/config.ts";
 import { bus } from "../../lib/events.ts";
 import { HttpError } from "../../lib/http.ts";
 import { singleton } from "../../lib/singleton.ts";
+import { rateLimit } from "../auth/service.ts";
 import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent } from "../accounts/service.ts";
 import { polishReply } from "../creator/schema.ts";
 import { asksAboutHer, asksForFacts, isBotQuestion, isCustomRequest } from "../creator/schema.ts";
@@ -604,6 +605,7 @@ export function startAssistant({ loop }: { loop: boolean }): void {
     setInterval(() => void runSpendFill().catch((err) => console.error("[spend]", err)), 20000);
     setInterval(() => void runListSyncs().catch((err) => console.error("[lists]", err)), 3000); // copies fan lists from OnlyFans a few pages at a time
     setInterval(() => void runInboxPolls().catch((err) => console.error("[poll]", err)), 1000); // an account is looked at once a minute (or right after a webhook about pictures)
+    setInterval(() => void runAutoFacts().catch((err) => console.error("[facts]", err)), 60_000); // apart from the tick: an AI read takes seconds and must not hold up the sends
   }
 }
 
@@ -661,6 +663,38 @@ export async function quickFacts(accountId: string, fanId: string): Promise<{ ad
   for (const n of quickNotes(fanTexts)) if (await addFact(accountId, fanId, { kind: "note", label: n.label, text: n.text, source: "ai" }, MAX_FACTS_PER_FAN)) added++;
   for (const p of quickPreferences(fanTexts)) if (await addFact(accountId, fanId, { kind: "preference", label: null, text: p, source: "ai" }, MAX_FACTS_PER_FAN)) added++;
   return { added };
+}
+
+// ---- notes found by themselves: the free rules on every chat the fan wrote in, the AI on the active ones (Jazz on, the owner's own key)
+const AUTO_QUICK_PER_RUN = 100;
+const AUTO_AI_PER_RUN = 5;
+const AUTO_AI_ACTIVE_MS = 30 * DAY_MS;
+const AUTO_AI_EVERY_MS = 12 * 60 * 60 * 1000; // one fan is read by the AI at most twice a day, however much he writes
+const AUTO_AI_PER_DAY = 200; // per account: the owner's key pays for every read
+const autoFactsState = () => singleton("auto-facts", () => ({ running: false }));
+
+/** Finds notes and preferences without anyone pressing a button. A chat is marked read before it is read, so one that fails is not tried again every minute (the fan's next message brings it back). */
+export async function runAutoFacts(): Promise<void> {
+  const state = autoFactsState();
+  if (state.running) return;
+  state.running = true;
+  try {
+    for (const f of await store.fansForQuickFacts(AUTO_QUICK_PER_RUN)) {
+      await store.markQuickFacts(f.account_id, f.fan_id);
+      await quickFacts(f.account_id, f.fan_id).catch((err) => console.error(`[facts] ${f.account_id}/${f.fan_id}:`, err));
+    }
+    for (const f of await store.fansForAiFacts(Date.now() - AUTO_AI_ACTIVE_MS, AUTO_AI_EVERY_MS, AUTO_AI_PER_RUN)) {
+      await store.markAiFacts(f.account_id, f.fan_id);
+      try {
+        await rateLimit(`auto-facts:${f.account_id}`, AUTO_AI_PER_DAY, DAY_MS);
+        await fillFacts(f.account_id, f.fan_id);
+      } catch (err) {
+        if (!(err instanceof HttpError && (err.status === 400 || err.status === 429))) console.error(`[facts] AI ${f.account_id}/${f.fan_id}:`, err); // 400: too little to read; 429: the day's reads are used
+      }
+    }
+  } finally {
+    state.running = false;
+  }
 }
 
 // ---- "Write with Jazz": a draft for the composer. Nothing is saved or sent: a person edits it and presses Send.

@@ -249,3 +249,21 @@ export async function shadowCounts(accountId: string, since: number) {
   );
   return { drafts: Number(r?.drafts ?? 0), would: Number(r?.would ?? 0), same: Number(r?.same ?? 0), edited: Number(r?.edited ?? 0), rejected: Number(r?.rejected ?? 0), open: Number(r?.open ?? 0) };
 }
+
+// ---- notes found by themselves (migration 053)
+/** Chats whose fan wrote since the free rules last read them, newest first. */
+export const fansForQuickFacts = (limit: number) =>
+  db.all<{ account_id: string; fan_id: string }>(
+    "SELECT account_id, fan_id FROM fans WHERE has_chat AND last_message_at IS NOT NULL AND last_message_at > COALESCE(facts_at, 0) ORDER BY last_message_at DESC LIMIT ?",
+    [limit],
+  );
+export const markQuickFacts = (accountId: string, fanId: string) => db.run("UPDATE fans SET facts_at = ? WHERE account_id = ? AND fan_id = ?", [Date.now(), accountId, fanId]);
+/** Chats of accounts with Jazz on and an AI key, whose fan wrote after `activeSince` and since the AI last read them, and not in the last `everyMs`. */
+export const fansForAiFacts = (activeSince: number, everyMs: number, limit: number) =>
+  db.all<{ account_id: string; fan_id: string }>(
+    `SELECT f.account_id, f.fan_id FROM fans f JOIN accounts a ON a.account_id = f.account_id
+     WHERE a.ai_enabled = 1 AND EXISTS (SELECT 1 FROM ai_keys k WHERE k.user_id = a.user_id) AND f.has_chat AND f.last_message_at > ? AND f.last_message_at > COALESCE(f.ai_facts_at, 0) AND COALESCE(f.ai_facts_at, 0) < ?
+     ORDER BY f.last_message_at DESC LIMIT ?`,
+    [activeSince, Date.now() - everyMs, limit],
+  );
+export const markAiFacts = (accountId: string, fanId: string) => db.run("UPDATE fans SET ai_facts_at = ? WHERE account_id = ? AND fan_id = ?", [Date.now(), accountId, fanId]);
