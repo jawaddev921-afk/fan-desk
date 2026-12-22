@@ -1,4 +1,5 @@
 "use client";
+import { AI_NAME } from "@/config/ai.ts";
 import { useRef } from "react";
 import type { OutboxView } from "../types.ts";
 
@@ -11,7 +12,7 @@ export function DraftCard({ item, busy, onApprove, onReject, canApprove = true }
       <div className="label">
         {draft ? (
           <>
-            AI draft: not sent until you approve
+            {AI_NAME}&apos;s draft: not sent until you approve
             {item.error && <span className="warn"> · {item.error}</span>}
           </>
         ) : (
@@ -23,7 +24,7 @@ export function DraftCard({ item, busy, onApprove, onReject, canApprove = true }
           <div className="msg out">{item.text}</div>
           {canApprove ? (
             <>
-              <textarea ref={text} defaultValue={item.text} aria-label="Edit the AI draft" />
+              <textarea ref={text} defaultValue={item.text} aria-label={`Edit ${AI_NAME}'s draft`} />
               <div className="row">
                 <button className="primary" disabled={busy} onClick={() => onApprove(text.current?.value ?? item.text)}>Approve &amp; send</button>
                 <button className="ghost" disabled={busy} onClick={onReject}>Reject</button>

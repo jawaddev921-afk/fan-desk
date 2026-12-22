@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { useEffect, useState } from "react";
 import { ConfirmBox } from "@/components/common/Dialogs.tsx";
 import { ArrowLeftIcon, ArrowRightIcon, CalendarIcon, CheckIcon, CloseIcon, FileTextIcon, ImageIcon, InfoIcon, PlusIcon, RocketIcon, SendIcon, UploadCloudIcon, UserIcon, WarnIcon } from "@/components/common/icons.tsx";
@@ -167,14 +168,14 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
             <div className="sm-ready"><span className="sm-ready-ic"><RocketIcon /></span><h3>Your message is ready to go</h3><p className="muted">{embedded ? "Start sending (mock) shows it in a few chats; nothing leaves Fan Desk." : "Your draft is saved in this browser. Sending is not switched on yet, so nothing leaves Fan Desk."}</p></div>
             <div className="sm-tiles">
               <div className="sm-tile"><small>Audience</small><b>{audienceName}</b><span>{reach == null ? "All fans" : `${reach.toLocaleString()} fans`}{d.exclude.length ? `, excluding ${d.exclude.length}` : ""}</span></div>
-              <div className="sm-tile"><small>Price</small><b>{!needsPrice ? "Free" : d.personalized ? "Personalized" : `$${price.toFixed(2)}`}</b><span>{paid.length} paid, {free.length} free</span></div>
+              <div className="sm-tile"><small>Price</small><b>{!needsPrice ? "Free" : d.personalized ? "Personalized" : money(price)}</b><span>{paid.length} paid, {free.length} free</span></div>
               <div className="sm-tile"><small>Send</small><b>{d.later && d.when ? when : "Right away"}</b><span>{d.later && d.when ? `${d.zone}, ${inHowLong(sendAt ?? 0)}` : "Now"}</span></div>
             </div>
             <MassAudience accountId={accountId} caption={d.caption} mediaCount={d.media.length} price={d.price} personalized={d.personalized} needsPrice={needsPrice} later={d.later} when={d.when} reach={reach} mode={d.mode} rules={rulesOf(segment, d.expired)} listIds={d.audience} excludeCount={d.exclude.length} />
           </div>
           <aside className="sm-preview">
             <h4>What the fan sees</h4>
-            <MassBubble accountId={accountId} text={d.caption.replace(/\{name\}/g, "babe")} media={d.media} priced={needsPrice && (d.personalized || price > 0)} amount={d.personalized ? "Personalized price" : `$${price.toFixed(2)}`} />
+            <MassBubble accountId={accountId} text={d.caption.replace(/\{name\}/g, "babe")} media={d.media} priced={needsPrice && (d.personalized || price > 0)} amount={d.personalized ? "Personalized price" : money(price)} />
             {d.tags.length > 0 && <p className="sm-when-row"><UserIcon /> Tagged: {d.tags.map((t) => t.name).join(", ")}</p>}
             <p className="sm-when-row"><CalendarIcon /> Scheduled for {when}</p>
           </aside>
@@ -278,7 +279,7 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
                 <input type="checkbox" role="switch" checked={d.personalized} onChange={(e) => set({ personalized: e.target.checked })} />
                 <span><b>Use Personalized Pricing&trade;</b><small className="muted">Target each fan with a price that matches their spending behaviour.</small></span>
               </label>
-              <div className="sm-pricing-note">{!d.personalized && (d.price && priceBad ? <p className="err sm-price-note">The price must be between ${MIN_PRICE.toFixed(2)} and ${MAX_PRICE.toFixed(2)}.</p> : <p className="muted fine sm-price-note">From ${MIN_PRICE.toFixed(2)} to ${MAX_PRICE.toFixed(2)}.</p>)}</div>
+              <div className="sm-pricing-note">{!d.personalized && (d.price && priceBad ? <p className="err sm-price-note">The price must be between {money(MIN_PRICE)} and {money(MAX_PRICE)}.</p> : <p className="muted fine sm-price-note">From ${MIN_PRICE.toFixed(2)} to ${MAX_PRICE.toFixed(2)}.</p>)}</div>
             </section>
             ) : (
             <section className="sm-card"><h4>No price needed</h4><p className="muted">Nothing in this message is paid: {d.media.length ? "all of the media is free" : "it has no media"}, so there is nothing to charge for. To charge for a picture or video, move it to Paid in the Message step.</p></section>

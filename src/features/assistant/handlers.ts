@@ -1,6 +1,7 @@
 // Assistant endpoints: plain functions (ctx) => data. src/app/api/**/route.ts wires them to URLs.
 import "server-only";
 import { after } from "next/server";
+import { AI_NAME } from "../../config/ai.ts";
 import { config } from "../../lib/config.ts";
 import { safeEqual } from "../../lib/crypto.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
@@ -31,7 +32,7 @@ export const approveHandler: Handler = async (ctx) => {
   checkLength(edited);
   const fan = await getFan(item.account_id, item.fan_id);
   if (fan) await assertOwnChat(ctx.user.id, fan.assigned_user_id);
-  if (item.source === "assistant" && fan?.mode === "human") throw new HttpError(409, "This fan was handed to a human; reply as a human instead.");
+  if (item.source === "assistant" && fan?.mode === "human") throw new HttpError(409, "This fan was handed to a person; write the reply yourself.");
   await store.approveDraft(item.id, edited || null, ctx.user.id);
   return { ok: true };
 };
@@ -66,7 +67,7 @@ export const regenerateHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, "jazz.use");
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
   await assertOwnChat(ctx.user.id, fan.assigned_user_id);
-  if (fan.mode === "human") throw new HttpError(409, "This fan is with a human. Hand back to the AI first.");
+  if (fan.mode === "human") throw new HttpError(409, `This fan is with a person. Hand the chat back to ${AI_NAME} first.`);
   await store.scheduleReply(account.account_id, fan.fan_id, 0);
   return { ok: true };
 };

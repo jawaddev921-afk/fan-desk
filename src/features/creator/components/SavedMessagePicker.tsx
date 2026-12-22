@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { useEffect, useState } from "react";
 import { ImageIcon, LockIcon, SearchIcon } from "@/components/common/icons.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
@@ -32,7 +33,7 @@ export function SavedMessagePicker({ accountId, onPick, onClose }: { accountId: 
           <button type="button" className="saved-row" key={m.id} onClick={() => onPick(m)}>
             <span className="grow"><b>{m.title || "Untitled"}</b><small>{m.text.slice(0, 120) || "Media only"}</small></span>
             {m.media.length > 0 && <span className="chip"><ImageIcon /> {m.media.length}</span>}
-            <span className="chip">{m.aiPricing ? "Personalized" : m.price > 0 ? <><LockIcon /> ${m.price}</> : "Free"}</span>
+            <span className="chip">{m.aiPricing ? "Personalized" : m.price > 0 ? <><LockIcon /> {money(m.price)}</> : "Free"}</span>
           </button>
         ))}
       </div>

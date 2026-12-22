@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { Loading } from "@/components/common/Loading.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -19,7 +20,6 @@ const RANGES = [{ value: "1", label: "Last 24 hours" }, { value: "7", label: "La
 const LIVE_FILTER = [{ value: "", label: "All" }, { value: "on", label: "Live" }, { value: "off", label: "Off" }];
 type SortKey = "name" | "price" | "media" | "progression" | "live";
 const gmt = () => { const m = -new Date().getTimezoneOffset(); return `GMT${m >= 0 ? "+" : "-"}${Math.floor(Math.abs(m) / 60)}${Math.abs(m) % 60 ? `:${String(Math.abs(m) % 60).padStart(2, "0")}` : ""}`; };
-const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
 function MediaCount({ media, accountId }: { media: Product["media"]; accountId: string }) {
   const { photos, videos } = mediaCounts(media);

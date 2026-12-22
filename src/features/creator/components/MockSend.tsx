@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { ClockIcon, SearchIcon } from "@/components/common/icons.tsx";
@@ -31,7 +32,7 @@ export function MockSend({ accountId, caption, media, price, personalized, when,
 
   const fan = fans[Math.min(open, Math.max(0, fans.length - 1))];
   const priced = media.some((m) => !m.free) && (personalized || Number(price) > 0);
-  const amount = personalized ? "Personalized price" : `$${Number(price).toFixed(2)}`;
+  const amount = personalized ? "Personalized price" : money(price);
   const textFor = (f: Fan | undefined) => caption.replace(/\{name\}/g, f ? nameOf(f) : "babe");
   const has = !!fan && bought.includes(fan.id);
   const toggle = () => fan && setBought(has ? bought.filter((x) => x !== fan.id) : [...bought, fan.id]);

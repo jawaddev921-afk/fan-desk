@@ -1,4 +1,5 @@
 "use client";
+import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { useState } from "react";
 import { AI_NAME } from "@/config/ai.ts";
 import { SparkIcon } from "@/components/common/icons.tsx";
@@ -32,6 +33,7 @@ export function FillActions({ base, changed, compact }: { base: string; changed:
 }
 
 export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactView[]; base: string; changed: () => Promise<void> | void; hideFill?: boolean }) {
+  const { confirm } = useDialogs();
   const { call, run, setFlash, me } = useSession();
   const canNotes = me?.team.permissions.includes("inbox.notes") ?? false;
   const [adding, setAdding] = useState<"" | "preference" | "note">("");
@@ -43,7 +45,7 @@ export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactVi
   const found = facts.filter((f) => f.kind === "preference" && f.source === "ai");
   const notes = facts.filter((f) => f.kind === "note");
   const added = (f: FactView) => (f.created_at ? `Added ${new Date(f.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "");
-  const remove = (id: number) => void run(async () => { await call("DELETE", `${base}/facts/${id}`); await changed(); });
+  const remove = (f: FactView) => void run(async () => { if (!(await confirm(`Delete "${f.text}"?`))) return; await call("DELETE", `${base}/facts/${f.id}`); await changed(); });
   const form = (kind: "preference" | "note") => (
     <form
       className="add-form"
@@ -65,7 +67,7 @@ export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactVi
         {adding === "preference" && form("preference")}
         {mine.length ? (
           <div className="chips">
-            {mine.map((f) => <span className="chip" key={f.id}>{f.text}{canNotes && <button className="ghost chip-x" aria-label={`Remove ${f.text}`} onClick={() => remove(f.id)}>×</button>}</span>)}
+            {mine.map((f) => <span className="chip" key={f.id}>{f.text}{canNotes && <button className="ghost chip-x" aria-label={`Remove ${f.text}`} onClick={() => remove(f)}>×</button>}</span>)}
           </div>
         ) : !found.length && <div className="muted">No preferences yet</div>}
       </section>
@@ -73,7 +75,7 @@ export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactVi
         <section>
           <div className="sec-head"><h3>Found by {AI_NAME} in the chat</h3></div>
           <div className="chips">
-            {(all ? found : found.slice(0, 6)).map((f) => <span className="chip ai" key={f.id}><SparkIcon />{f.text}{canNotes && <button className="ghost chip-x" aria-label={`Remove ${f.text}`} onClick={() => remove(f.id)}>×</button>}</span>)}
+            {(all ? found : found.slice(0, 6)).map((f) => <span className="chip ai" key={f.id}><SparkIcon />{f.text}{canNotes && <button className="ghost chip-x" aria-label={`Remove ${f.text}`} onClick={() => remove(f)}>×</button>}</span>)}
           </div>
           {found.length > 6 && <button className="link" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all (${found.length})`}</button>}
         </section>
@@ -90,7 +92,7 @@ export function InsightsBody({ facts, base, changed, hideFill }: { facts: FactVi
                   <div>{f.source === "ai" && <SparkIcon />}{f.label && <b>{f.label}: </b>}{f.text}</div>
                   {added(f) && <small className="muted">{added(f)}</small>}
                 </div>
-                {canNotes && <button className="ghost chip-x" aria-label={`Remove note ${f.text}`} onClick={() => remove(f.id)}>×</button>}
+                {canNotes && <button className="ghost chip-x" aria-label={`Remove note ${f.text}`} onClick={() => remove(f)}>×</button>}
               </li>
             ))}
           </ul>

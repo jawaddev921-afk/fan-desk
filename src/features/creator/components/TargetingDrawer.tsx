@@ -44,7 +44,7 @@ export function TargetingDrawer(props: Props) {
       {chats && (
         <>
           <p className="muted">Choose who {props.name} is allowed to message. Start from every fan or from specific lists, then narrow it down with the exclusion rules below.</p>
-          <p className="muted"><b>Note:</b> If any of the following conditions are met, {props.name} will stop messaging the fan, whether it is a new or ongoing chat, and escalate it to a human on your team.</p>
+          <p className="muted"><b>Note:</b> If any of the following conditions are met, {props.name} will stop messaging the fan, whether it is a new or ongoing chat, and escalate it to a person on your team.</p>
           <div className="note">These rules are applied before {props.name} writes a draft: a fan who matches is handed to your team. Fans are checked with their real spend and subscribe date from OnlyFans.</div>
           <Card><Head title="Only message fans on these lists" on={chats.onlyOnLists} onChange={(on) => setChats({ ...chats, onlyOnLists: on })}>{props.name} only replies to fans on the lists below. Every other fan is left untouched.</Head>
             {chats.onlyOnLists && <FanLists accountId={props.accountId} value={chats.onlyLists} onChange={(ids) => setChats({ ...chats, onlyLists: ids })} changed={props.changed} />}</Card>

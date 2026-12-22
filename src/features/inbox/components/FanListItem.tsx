@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
-import { ago } from "@/lib/client/format.ts";
+import { ago, money } from "@/lib/client/format.ts";
 import type { FanView } from "../types.ts";
 
 /** Where the page loads a fan's photo from (our own route), or null when we have none. */
@@ -26,7 +26,7 @@ export function FanListItem({ fan, summary, tags, selected = false, unread = fal
           {fan.assigned_name && <span className="tag ai">Assigned: {fan.assigned_name}</span>}
         </span>
         <span className="fan-sum">
-          {Number(fan.total_spend) > 0 && <b className="spend">${Number(fan.total_spend).toFixed(0)}</b>}
+          {Number(fan.total_spend) > 0 && <b className="spend">{money(fan.total_spend)}</b>}
           <span>{summary}</span>
           {unread && <i className="unread-dot" aria-label="Unread" />}
         </span>

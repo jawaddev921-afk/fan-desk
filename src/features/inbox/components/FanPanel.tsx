@@ -5,13 +5,12 @@ import { Avatar } from "@/components/common/Avatar.tsx";
 import { ChatIcon } from "@/components/common/icons.tsx";
 import { AI_NAME } from "@/config/ai.ts";
 import { enc } from "@/lib/client/api.ts";
-import { ago } from "@/lib/client/format.ts";
+import { ago, day, money } from "@/lib/client/format.ts";
 import { readMessage } from "../schema.ts";
 import type { FactView, FanView, FlowInfo, FlowRunView, MessageView, PaymentView } from "../types.ts";
 import { FillActions, InsightsBody } from "./FanInsights.tsx";
 import { Nickname } from "./Nickname.tsx";
 
-const day = (t: number | null | undefined) => (t ? new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "-");
 const LANGUAGES = ["English", "Spanish", "Portuguese", "French", "German", "Italian", "Dutch", "Russian", "Turkish", "Arabic", "Hindi", "Urdu", "Japanese", "Korean", "Chinese"];
 const dayLabel = (t: number) => {
   const d = new Date(t);
@@ -74,8 +73,8 @@ export function FanPanel({ fan, facts, flows, flowList, only, payments, messages
           <div className="fi-nick" title={`Messages greet him by this nickname ({name}).`}><span className="muted">Nickname</span><Nickname value={fan.nickname ?? ""} onSave={async (nickname) => { await call("PATCH", base, { nickname }); await changed(); }} /></div>
           <FillActions base={base} changed={changed} />
           <div className="stat-tiles">
-            <div><small className="muted">Total spend</small><b>${Number(fan.total_spend).toFixed(2)}</b>{topPercent != null && <small className="muted">top {topPercent}%</small>}</div>
-            <div><small className="muted">Tips</small><b>${tipTotal.toFixed(2)}</b><small className="muted">{payments.filter((p) => p.type === "tip").length} tips</small></div>
+            <div><small className="muted">Total spend</small><b>{money(fan.total_spend)}</b>{topPercent != null && <small className="muted">top {topPercent}%</small>}</div>
+            <div><small className="muted">Tips</small><b>{money(tipTotal)}</b><small className="muted">{payments.filter((p) => p.type === "tip").length} tips</small></div>
             <div><small className="muted">Last paid</small><b>{day(fan.last_paid_at)}</b></div>
             <div><small className="muted">Fan since</small><b>{day(fan.subscribed_at)}</b></div>
           </div>
@@ -117,7 +116,7 @@ export function FanPanel({ fan, facts, flows, flowList, only, payments, messages
                     {g.rows.map((r) => (
                       <li key={r.id}>
                         {r.kind ? <span className="chip">{r.kind}</span> : <span className="ph-kind" aria-label="Direct message"><ChatIcon /></span>}
-                        <span className={`ph-price${r.bought ? " bought" : " not"}`} title={r.bought ? (r.pending ? "Pending" : "Purchased") : "Not purchased"}>${r.amount.toFixed(2)}{r.pending && <small className="muted"> pending</small>}</span>
+                        <span className={`ph-price${r.bought ? " bought" : " not"}`} title={r.bought ? (r.pending ? "Pending" : "Purchased") : "Not purchased"}>{money(r.amount)}{r.pending && <small className="muted"> pending</small>}</span>
                         <span className="ph-thumbs">{r.msg && thumbs(r.msg)}</span>
                         <time>{new Date(r.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
                       </li>

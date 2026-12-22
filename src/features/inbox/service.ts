@@ -699,6 +699,6 @@ export async function notificationsOf(accountId: string, holderId: number | null
     else if (note.kind === "tip" && note.amount != null) out.push({ id: `m${p.id}`, kind: "tip", title: `$${note.amount.toFixed(0)} Tip`, line: `${p.who} paid $${note.amount.toFixed(2)}`, at: p.at, fanId: p.fan_id, name: p.who });
   }
   for (const s of subs) if (Date.now() - s.at < NEW_SUBSCRIBER_MS) out.push({ id: `s${s.fan_id}`, kind: "subscriber", title: "New subscriber", line: `${s.who} just subscribed`, at: s.at, fanId: s.fan_id, name: s.who });
-  for (const h of handed) out.push({ id: `h${h.fan_id}`, kind: "escalation", title: `${h.who} escalated`, line: h.reason, at: h.at, fanId: h.fan_id, name: h.who });
+  for (const h of handed) out.push({ id: `h${h.fan_id}`, kind: "escalation", title: `${h.who} handed to a person`, line: h.reason, at: h.at, fanId: h.fan_id, name: h.who });
   return out.sort((a, b) => b.at - a.at).slice(0, 150);
 }

@@ -24,6 +24,7 @@ export function ImportStatus() {
   const paused = !!g.pausedUntil;
   const chats = account.sync.status === "running" || counts.read < counts.total;
   const fans = roster.status === "running";
+  const reading = account.sync.status === "running" || fans;
   const stopped = account.sync.status === "failed" && !paused;
   if (!chats && !fans && !paused && !stopped) return null;
 
@@ -31,7 +32,7 @@ export function ImportStatus() {
   const until = g.pausedUntil && g.pausedUntil < Date.now() + FOR_GOOD ? ` until ${new Date(g.pausedUntil).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "";
   const state = paused ? { tone: "warn", chip: "Paused", text: `${g.reason ?? "To keep the account safe"}${until}`.replace(/\.$/, ""), button: <button className="primary" disabled={busy} onClick={() => void act("resume")}>Resume</button> }
     : stopped ? { tone: "warn", chip: "Stopped", text: /paused by you/i.test(account.sync.error ?? "") ? "It was paused" : (account.sync.error ?? "An error").replace(/\.$/, ""), button: <button className="primary" disabled={busy} onClick={() => void sync()}>{busy ? "Syncing…" : "Sync again"}</button> }
-    : { tone: "", chip: "Importing", text: "Reading slowly to keep the account safe", button: <button disabled={busy} onClick={() => void act("pause")}>Pause</button> };
+    : { tone: "", chip: reading ? "Importing" : "Waiting", text: reading ? "Reading slowly to keep the account safe" : "The import goes on by itself", button: <button disabled={busy} onClick={() => void act("pause")}>Pause</button> };
 
   return (
     <div className={`imp${state.tone ? ` imp-${state.tone}` : ""}`} role="status">
@@ -40,10 +41,10 @@ export function ImportStatus() {
         <span className="imp-text">{state.text}</span>
         {state.button}
       </div>
-      {chats && <Bar label="Chats read" done={counts.read} total={counts.total} />}
-      {fans && <Bar label="Fans read" done={roster.count} total={roster.total} />}
+      {chats && <Bar label="Chats" done={counts.read} total={counts.total} />}
+      {fans && <Bar label="All fans" done={roster.count} total={roster.total} />}
       <div className="imp-foot">
-        <span>{g.callsToday.toLocaleString()} of {g.dailyCalls.toLocaleString()} calls used today</span>
+        <span>Today&apos;s calls: {g.callsToday.toLocaleString()} of {g.dailyCalls.toLocaleString()}</span>
         <details>
           <summary>Why so slow?</summary>
           <p>Every chat is read from its first message, a few at a time, so OnlyFans never sees a burst. A long chat takes a few minutes, and the import starts again by itself until all are read. Fan Lists and Super Mass use the fans once they are read, also the ones who never wrote.</p>

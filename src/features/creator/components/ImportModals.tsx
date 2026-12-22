@@ -1,4 +1,5 @@
 "use client";
+import { day, money } from "@/lib/client/format.ts";
 import { Loading } from "@/components/common/Loading.tsx";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChatIcon, ClockIcon, FolderIcon, MegaphoneIcon, TrophyIcon } from "@/components/common/icons.tsx";
@@ -17,8 +18,7 @@ export type ImportedBump = { message: string; price: number; trigger: string; me
 export type ProductTab = "best" | "recent" | "mass" | "vault" | "library";
 export type BumpTab = "templates" | "best" | "mass" | "library";
 
-const money = (n: number) => (n > 0 ? `$${Number.isInteger(n) ? n : n.toFixed(2)}` : "–");
-const date = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const price = (n: number) => (n > 0 ? money(n) : "–");
 const clip = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const MediaCell = ({ media }: { media: Media[] }) => { const c = mediaCounts(media); return media.length ? <span className="media-count">{c.photos > 0 && <span>{c.photos} photos</span>}{c.videos > 0 && <span>{c.videos} videos</span>}</span> : <span className="muted">–</span>; };
 
@@ -53,7 +53,7 @@ function WidelySent({ accountId, kind, onImport, onEdit }: { accountId: string; 
   return (
     <RowTable rows={rows} head={<><th>Message</th><th>Price</th><th>Media</th><th>Fans reached</th></>} search={(p) => p.text}
       empty={kind === "best" ? "No PPV has been sent to 3 or more fans yet." : "No message has been sent to 3 or more fans yet."}
-      cells={(p) => <><td>{clip(p.text)}</td><td>{money(p.price)}</td><td><MediaCell media={p.media} /></td><td>{p.fans ?? 0}</td></>} onImport={onImport} onEdit={onEdit} />
+      cells={(p) => <><td>{clip(p.text)}</td><td>{price(p.price)}</td><td><MediaCell media={p.media} /></td><td>{p.fans ?? 0}</td></>} onImport={onImport} onEdit={onEdit} />
   );
 }
 
@@ -98,11 +98,11 @@ export function ImportProductModal({ accountId, start, onImport, onClose }: { ac
       <Tabs tabs={PRODUCT_TABS} value={tab} onChange={setTab} />
       {(tab === "best" || tab === "mass") && <WidelySent key={tab} accountId={accountId} kind={tab} onImport={(p) => void onImport(fromText(p.text, p.price, p.media), false)} onEdit={(p) => void onImport(fromText(p.text, p.price, p.media), true)} />}
       {tab === "recent" && <RowTable rows={ppvs} head={<><th>Message</th><th>Price</th><th>Media</th><th>Sent</th></>} empty="No priced messages have been sent from this account yet." search={(p) => p.text}
-        cells={(p) => <><td>{clip(p.text)}</td><td>{money(p.price)}</td><td><MediaCell media={p.media} /></td><td>{date(p.sentAt)}</td></>} onImport={(p) => void onImport(fromText(p.text, p.price, p.media), false)} onEdit={(p) => void onImport(fromText(p.text, p.price, p.media), true)} />}
+        cells={(p) => <><td>{clip(p.text)}</td><td>{price(p.price)}</td><td><MediaCell media={p.media} /></td><td>{day(p.sentAt)}</td></>} onImport={(p) => void onImport(fromText(p.text, p.price, p.media), false)} onEdit={(p) => void onImport(fromText(p.text, p.price, p.media), true)} />}
       {tab === "vault" && <RowTable rows={folders} head={<><th>Name</th><th>Media</th></>} empty="The Vault has no folders with media." search={(f) => f.name}
         cells={(f) => <><td>{f.name}</td><td><span className="media-count">{f.photos > 0 && <span>{f.photos} photos</span>}{f.videos > 0 && <span>{f.videos} videos</span>}{f.audios > 0 && <span>{f.audios} audio</span>}</span></td></>} onImport={(f) => void run(() => folderImport(f, false))} />}
       {tab === "library" && <RowTable rows={lib ? lib.messages : null} head={<><th>#</th><th>Message</th><th>Media</th><th>Price</th><th>Folder</th><th>Added</th></>} empty="The message library is empty." search={(m) => `${m.title} ${m.text}`}
-        cells={(m, i) => <><td>{i + 1}</td><td>{clip(m.text || m.title)}</td><td><span className="muted">–</span></td><td>{money(m.price)}</td><td>{folderName(m.folderId)}</td><td>{date(m.createdAt)}</td></>} onImport={(m) => void onImport(fromText(m.text || m.title, m.price, []), false)} onEdit={(m) => void onImport(fromText(m.text || m.title, m.price, []), true)} />}
+        cells={(m, i) => <><td>{i + 1}</td><td>{clip(m.text || m.title)}</td><td><span className="muted">–</span></td><td>{price(m.price)}</td><td>{folderName(m.folderId)}</td><td>{day(m.createdAt)}</td></>} onImport={(m) => void onImport(fromText(m.text || m.title, m.price, []), false)} onEdit={(m) => void onImport(fromText(m.text || m.title, m.price, []), true)} />}
     </Modal>
   );
 }
@@ -128,7 +128,7 @@ export function ImportBumpModal({ accountId, onImport, onClose }: { accountId: s
         cells={(t) => <><td>{t}</td><td><span className="chip">Online</span></td></>} onImport={(t) => void onImport(bump(t), false)} onEdit={(t) => void onImport(bump(t), true)} />}
       {(tab === "best" || tab === "mass") && <WidelySent key={tab} accountId={accountId} kind={tab} onImport={(p) => void onImport(bump(p.text, p.price), false)} onEdit={(p) => void onImport(bump(p.text, p.price), true)} />}
       {tab === "library" && <RowTable rows={lib ? lib.messages : null} head={<><th>#</th><th>Message</th><th>Media</th><th>Price</th><th>Folder</th><th>Added</th></>} empty="The message library is empty." search={(m) => `${m.title} ${m.text}`}
-        cells={(m, i) => <><td>{i + 1}</td><td>{clip(m.text || m.title)}</td><td><span className="muted">–</span></td><td>{money(m.price)}</td><td>{lib?.folders.find((f) => f.id === m.folderId)?.name ?? "–"}</td><td>{date(m.createdAt)}</td></>} onImport={(m) => void onImport(bump(m.text || m.title, m.price), false)} onEdit={(m) => void onImport(bump(m.text || m.title, m.price), true)} />}
+        cells={(m, i) => <><td>{i + 1}</td><td>{clip(m.text || m.title)}</td><td><span className="muted">–</span></td><td>{price(m.price)}</td><td>{lib?.folders.find((f) => f.id === m.folderId)?.name ?? "–"}</td><td>{day(m.createdAt)}</td></>} onImport={(m) => void onImport(bump(m.text || m.title, m.price), false)} onEdit={(m) => void onImport(bump(m.text || m.title, m.price), true)} />}
     </Modal>
   );
 }

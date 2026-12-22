@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CloseIcon, FileTextIcon, FolderIcon, GearIcon, HourglassIcon, ImageIcon, LockIcon, MicIcon, PaperclipIcon, PencilIcon, PlusIcon, SearchIcon, VideoIcon } from "@/components/common/icons.tsx";
@@ -200,7 +201,7 @@ export function Composer({ accountId, onSend, status, mode, busy, canConfigure, 
         <div className="media-sel">
           <div className="media-sel-head"><b>{media.length} media selected</b><button type="button" className="ghost" onClick={() => setMedia([])}>Deselect all</button></div>
           <div className="media-sel-box">
-            <small className="muted">{Number(price) > 0 ? `Paid ($${price})` : `Free (${media.length})`}</small>
+            <small className="muted">{Number(price) > 0 ? `Paid (${money(price)})` : `Free (${media.length})`}</small>
             <div className="media-sel-grid">
               {media.map((m) => (
                 <span key={m.id} className="sel-thumb">
@@ -269,7 +270,7 @@ function LibraryPanel({ lib, types, setTypes, tab, setTab, filter, setFilter, on
                 </button>
                 <span className="lib-meta">
                   {m.media.length > 0 && <span className="lib-clip"><PaperclipIcon />{m.media.length}</span>}
-                  {m.price > 0 && <span className="lib-price">${m.price}</span>}
+                  {m.price > 0 && <span className="lib-price">{money(m.price)}</span>}
                   <Link className="icon-btn" href="/communications/message-library" aria-label={`Edit ${m.title}`} title="Edit"><PencilIcon /></Link>
                 </span>
               </li>

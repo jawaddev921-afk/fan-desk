@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
 import { AI_NAME } from "@/config/ai.ts";
@@ -111,7 +112,7 @@ export function Conversation({ fanId }: { fanId: string }) {
         <Avatar name={fanName(fan)} id={fan.fan_id} src={avatarSrc(fan)} />
         <h2 className="who-name">{fanName(fan)}</h2>
         {canNotes && <Nickname value={fan.nickname ?? ""} onSave={(nickname) => act(() => call("PATCH", base, { nickname }))} />}
-        {fan.mode === "human" && <span className="tag human">with a human</span>}
+        {fan.mode === "human" && <span className="tag human">with a person</span>}
         {fan.assigned_name && <span className="tag ai" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}>Assigned: {fan.assigned_name}</span>}
         {fan.remind_at != null && (
           <span className={`tag ${fan.remind_at <= Date.now() ? "need" : "ai"}`}>
@@ -137,22 +138,22 @@ export function Conversation({ fanId }: { fanId: string }) {
         {(fan.ai_summary || fan.handoff_reason) && (
           <div className="ai-note">
             {fan.ai_summary && <><b>Summary:</b> {fan.ai_summary}</>}
-            {fan.handoff_reason && <>{fan.ai_summary && <br />}<b>Handed to a human:</b> {fan.handoff_reason}</>}
+            {fan.handoff_reason && <>{fan.ai_summary && <br />}<b>Handed to a person:</b> {fan.handoff_reason}</>}
           </div>
         )}
         <FanInsights facts={detail.facts} base={base} changed={load} />
         {messages.filter((m) => !find.trim() || m.text.toLowerCase().includes(find.trim().toLowerCase())).map((m) => {
           const note = readMessage(m.text);
-          if (note.kind === "payment") return <div key={m.id} className="msg system"><span className="pay-chip">{note.label}{note.amount != null ? ` \u00b7 $${note.amount.toFixed(2)}` : ""}</span></div>;
+          if (note.kind === "payment") return <div key={m.id} className="msg system"><span className="pay-chip">{note.label}{note.amount != null ? ` \u00b7 ${money(note.amount)}` : ""}</span></div>;
           return (
           <div key={m.id} className={`msg ${m.source === "system" ? "system" : m.direction}${ppv(m) ? (m.opened ? " ppv paid" : " ppv unpaid") : ""}`}>
             {m.media.some((x) => x.locked) && <LockedMedia items={m.media.filter((x) => x.locked)} />}
             <MediaGrid lock={ppv(m) && !m.opened} items={m.media.filter((x) => !x.locked)} srcOf={(x) => (x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}` : null)} />
-            {note.kind === "tip" && <span className="pay-chip">Tip{note.amount != null ? ` \u00b7 $${note.amount.toFixed(2)}` : ""}</span>}
+            {note.kind === "tip" && <span className="pay-chip">Tip{note.amount != null ? ` \u00b7 ${money(note.amount)}` : ""}</span>}
             {note.kind === "tip" ? (note.text && <div>{note.text}</div>) : note.kind === "text" ? note.text : null}
             {note.kind === "media-only" && m.media.length === 0 && <span className="media-tag">{note.count} media</span>}
             <span className="msg-foot"><span>{m.direction === "out" ? (m.sentBy ? `Sent by ${m.sentBy}` : m.source === "assistant" ? AI_NAME : "") : ""}</span><time dateTime={new Date(m.created_at).toISOString()}>{clock(m.created_at)}</time></span>
-            {ppv(m) && <div className="ppv-bar"><LockIcon /><b>${Number(m.price).toFixed(2)} {m.opened ? "paid" : "not paid yet"}</b>{!m.opened && <HourglassIcon />}</div>}
+            {ppv(m) && <div className="ppv-bar"><LockIcon /><b>{money(m.price!)} {m.opened ? "paid" : "not paid yet"}</b>{!m.opened && <HourglassIcon />}</div>}
           </div>
           );
         })}
@@ -261,7 +262,7 @@ function MediaItem({ item, src }: { item: MediaView; src: string | null }) {
   const [as, setAs] = useState<"first" | "picture" | "failed">("first");
   const [attempt, setAttempt] = useState(0); // 0 = first try; a changed address makes the browser fetch again
   const [loaded, setLoaded] = useState(false);
-  const label = item.locked ? `Locked ${item.type}${item.price ? ` \u00b7 $${item.price}` : ""}` : item.type;
+  const label = item.locked ? `Locked ${item.type}${item.price ? ` \u00b7 ${money(item.price)}` : ""}` : item.type;
   if (item.gone) return <span className="media-tag">{item.type} removed from the chat</span>; // the sender deleted it: nothing to retry
   if (!src) return <span className="media-tag">{label}</span>;
   if (as === "failed") {

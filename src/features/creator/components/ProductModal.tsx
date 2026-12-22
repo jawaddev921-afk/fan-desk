@@ -51,7 +51,7 @@ export function ProductModal({ accountId, accountName, initial, onSave, onClose 
       <Row icon={<ImageIcon />} title="Media"><MediaPicker accountId={accountId} media={d.media} price={Number(price) || 0} onChange={(media) => set({ media })} /></Row>
       <Row title="Name" help="Name is for your internal organization only"><input aria-label="Name" value={d.name} onChange={(e) => set({ name: e.target.value })} /></Row>
       <Row title="Minimum price" help="Set the minimum price for the bundle"><span className="num-field"><span className="muted">$</span><input type="number" min="0" step="0.01" aria-label="Minimum price" value={price} onChange={(e) => setPrice(e.target.value)} /></span></Row>
-      <Row icon={<SparkIcon />} title={`${AI_NAME} assistant`}><button type="button" disabled title={aiTip}><SparkIcon /> Describe with AI</button></Row>
+      <Row icon={<SparkIcon />} title={AI_NAME}><button type="button" disabled title={aiTip}><SparkIcon /> Describe with {AI_NAME}</button></Row>
       <Row title="Description" help="Write a detailed description of the content (media) in a few sentences. Avoid vague or implied descriptions: the more detail, the better. No need to include metadata like duration or photo count.">
         <div className="counted-area"><textarea aria-label="Description" maxLength={1000} placeholder="Describe the content (media) in a few sentences" value={d.description} onChange={(e) => set({ description: e.target.value })} /><span className="count-hint">{d.description.length} / 1000</span></div>
       </Row>

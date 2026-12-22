@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { useState } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { SearchIcon, WarnIcon } from "@/components/common/icons.tsx";
@@ -45,7 +46,7 @@ export function MassAudience({ accountId, caption, mediaCount, price, personaliz
             <div className="sm-aud-row" role="listitem" key={f.id}>
               <Avatar name={name} id={f.id} />
               <div className="grow"><b>{name}</b> {f.username && <span className="muted">@{f.username}</span>}<small>{caption.trim() ? Array.from(caption.replace(/\{name\}/g, name)).slice(0, 60).join("") : "Media only"}</small></div>
-              <span className="sm-aud-spend">{f.spendKnown ? `$${Math.round(f.spend).toLocaleString("en-US")}` : "-"}</span>
+              <span className="sm-aud-spend">{f.spendKnown ? money(f.spend) : "-"}</span>
             </div>
           );
         })}

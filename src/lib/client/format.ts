@@ -17,3 +17,12 @@ export const initials = (n: string | null | undefined): string =>
 
 /** One of six avatar colours, the same for the same key every time. */
 export const avatarTone = (key: string): number => [...key].reduce((h, c) => h + c.charCodeAt(0), 0) % 6;
+
+/** $28, $1,234, $21.30: cents only when there are any. */
+export const money = (n: number | string): string => {
+  const v = Number(n);
+  return `$${v.toLocaleString("en-US", Number.isInteger(v) ? undefined : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+
+/** Dec 23, 2026, or `none` when there is no date. */
+export const day = (t: number | string | null | undefined, none = "–"): string => (t ? new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : none);

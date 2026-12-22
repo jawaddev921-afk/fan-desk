@@ -8,20 +8,19 @@ import { Pager } from "@/components/common/Pager.tsx";
 import { Select } from "@/components/common/Select.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
-import { ago } from "@/lib/client/format.ts";
+import { ago, day, money } from "@/lib/client/format.ts";
 import { blankGroup, blankRule, FAN_FIELDS, NUMBER_OPS, type Rule, type RuleGroup } from "../schema.ts";
 import type { FanPreview } from "../types.ts";
 import { FanDrawer } from "./FanDrawer.tsx";
 import { useItems } from "./useItems.tsx";
 
-const money = (n: number) => (n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `$${(n / 1e3).toFixed(1)}K` : `$${Math.round(n).toLocaleString("en-US")}`);
+const short = (n: number) => (n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `$${(n / 1e3).toFixed(1)}K` : money(n)); // the big numbers, shortened
 const isGroup = (x: Rule | RuleGroup): x is RuleGroup => "rules" in x;
 const BUCKETS = ["$0 or less", "Over $0, under $50", "$50 to under $200", "$200+"];
 type SortKey = "spend" | "joined" | "last" | "name";
 type Tab = "all" | "subscribed" | "expired";
 /** The rules plus the tab: Subscribed and Expired are one more rule on the subscription. */
 const withTab = (rules: RuleGroup, tab: Tab): RuleGroup => (tab === "all" ? rules : { match: "all", rules: [...(rules.rules.length ? [rules] : []), { field: "expired", op: "=", value: tab === "expired" ? "yes" : "no" }] });
-const day = (t: number | null) => (t ? new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "–");
 const csvCell = (v: string | number | null | undefined) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 
 function MatchToggle({ value, onChange }: { value: RuleGroup["match"]; onChange: (m: RuleGroup["match"]) => void }) {
@@ -128,7 +127,7 @@ export function FanListDetail({ accountId, listId, name, initial, onBack, onSave
   });
   const fans = data ? data.fans : [];
   const total = data?.buckets.reduce((a, b) => a + b, 0) || 1;
-  const stats: [string, string][] = [["Total fans", data ? data.total.toLocaleString("en-US") : "–"], ["Total spend", data ? money(data.spend) : "–"], ["Average spend", data && data.total ? money(data.spend / data.total) : "–"], ["Active rate", "N/A"]];
+  const stats: [string, string][] = [["Total fans", data ? data.total.toLocaleString("en-US") : "–"], ["Total spend", data ? short(data.spend) : "–"], ["Average spend", data && data.total ? money(data.spend / data.total) : "–"], ["Active rate", "N/A"]];
   let x = 0;
 
   return (

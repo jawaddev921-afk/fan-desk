@@ -1,4 +1,5 @@
 "use client";
+import { day } from "@/lib/client/format.ts";
 import { useEffect, useMemo, useState } from "react";
 import { ImageIcon, ShieldIcon, VideoIcon } from "@/components/common/icons.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
@@ -14,7 +15,6 @@ type TypeFilter = "all" | "photo" | "video" | "audio";
 const isVideo = (type: string) => type === "video" || type === "gif";
 export const mediaCounts = (media: Media[]) => ({ videos: media.filter((m) => isVideo(m.type)).length, photos: media.filter((m) => !isVideo(m.type) && m.type !== "audio").length });
 const length = (s: number | null) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : "");
-const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "Earlier");
 const FILTERS: { id: TypeFilter; label: string }[] = [{ id: "all", label: "All" }, { id: "photo", label: "Photos" }, { id: "video", label: "Videos" }, { id: "audio", label: "Audio" }];
 
 /** "Select Media": the creator's Vault read through our server, with folders, type filters and Free / Paid zones (drag a tile, or click it for Paid). */
@@ -68,7 +68,7 @@ export function VaultPicker({ accountId, selected, price, onDone, onClose }: { a
   const groups = useMemo(() => {
     const g: { day: string; items: VaultItem[] }[] = [];
     for (const it of shown) {
-      const d = day(it.createdAt);
+      const d = day(it.createdAt, "Earlier");
       if (g.at(-1)?.day === d) g.at(-1)!.items.push(it);
       else g.push({ day: d, items: [it] });
     }

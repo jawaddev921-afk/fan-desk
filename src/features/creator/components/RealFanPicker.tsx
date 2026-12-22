@@ -1,4 +1,5 @@
 "use client";
+import { money } from "@/lib/client/format.ts";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { CheckIcon, CloseIcon, SearchIcon } from "@/components/common/icons.tsx";
 import { enc } from "@/lib/client/api.ts";
@@ -34,7 +35,7 @@ export function RealFanPicker({ accountId, picked, saved, results, q, setQ, onPi
             <li key={f.id}><button type="button" role="option" aria-selected={picked?.id === f.id} onClick={() => onPick(f)}>
               <Avatar name={nameOf(f)} id={f.id} src={photo(accountId, f)} />
               <span className="grow"><b>{nameOf(f)}</b><small className="muted">{f.username ? `@${f.username}` : ""}</small></span>
-              <small className="muted">${Math.round(f.spend)}</small>
+              <small className="muted">{money(f.spend)}</small>
             </button></li>
           ))}
         </ul>
