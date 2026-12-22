@@ -4,7 +4,7 @@ import http from "node:http";
 const DAY = 24 * 60 * 60 * 1000;
 
 /** `ageDays` per conversation, newest first. Every conversation has two messages: the latest (that age) and one an hour before. */
-export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
+export async function startFakeOfmapi(ageDays: number[], pageSize = 3, first?: (req: http.IncomingMessage, url: URL, json: (status: number, body: unknown) => void) => boolean) {
   const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, vaultCalls: [] as string[], ledgerNotCreator: false, conversationLog: [] as number[] };
   const spend = new Map<number, number>(); // what the provider says each fan spent
   const subscribed = new Map<number, string>(); // when each fan subscribed (ISO)
@@ -29,6 +29,7 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3) {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    if (first?.(req, url, json)) return; // the caller answers this one itself (keys, webhooks, sends)
     let m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/inbox$/);
     if (m) {
       stats.inbox++;

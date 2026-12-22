@@ -6,12 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import pg from "pg";
 import { startTestDb } from "../support/pgserver.ts";
-import { fansApi, ollama } from "./fakes.ts";
+import { ofmapi, ollama } from "./fakes.ts";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fan-desk-e2e-"));
 const APP_SECRET = crypto.randomBytes(32).toString("hex");
-const PORT = 4100, FANS_PORT = 4101, OLLAMA_PORT = 4102;
+const PORT = 4100, OLLAMA_PORT = 4102;
 export const BASE = `http://localhost:${PORT}`;
 
 pg.types.setTypeParser(20, Number); // BIGINT and COUNT as numbers, like the app does
@@ -56,22 +56,23 @@ export class Client {
 
 export function signedWebhook(token: string, secret: string, payload: unknown, idem?: string) {
   const raw = JSON.stringify(payload);
-  return fetch(`${BASE}/api/webhooks/fansapi/${token}`, {
+  const t = Math.floor(Date.now() / 1000);
+  const v1 = crypto.createHmac("sha256", secret).update(`${t}.${raw}`).digest("hex");
+  return fetch(`${BASE}/api/webhooks/ofmapi/${token}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Signature: crypto.createHmac("sha256", secret).update(raw).digest("hex"), ...(idem ? { "X-OFAPI-Idempotency-Key": idem } : {}) },
+    headers: { "Content-Type": "application/json", "X-OFMAPI-Signature": `t=${t},v1=${v1}`, ...(idem ? { "X-OFMAPI-Idempotency-Key": idem } : {}) },
     body: raw,
   });
 }
-export const msgEvt = (acct: string, fanId: number, text: string, spend = 0, id?: string) => ({
+export const msgEvt = (acct: string, fanId: number, text: string) => ({
   event: "messages.received",
   account_id: acct,
-  payload: { id: id ?? String(Math.random()).slice(2, 14), text: `<p>${text}</p>`, isTip: false, mediaCount: 0, fromUser: { id: fanId, username: `fan${fanId}`, name: `Fan ${fanId}` }, fanData: { spending: { total: spend } } },
+  payload: { from_user_id: fanId, message: { id: Number(String(Math.random()).slice(2, 14)), text: `<p>${text}</p>`, is_tip: false, media_count: 0, user: { id: fanId, username: `fan${fanId}`, name: `Fan ${fanId}` } } },
 });
 
 /** Builds the app and starts it against the fake services. `stop()` shuts everything down and deletes the temp data. */
 export async function startApp(): Promise<{ stop(): Promise<void>; log(): string }> {
   testDb = await startTestDb();
-  fansApi.listen(FANS_PORT);
   ollama.listen(OLLAMA_PORT);
   // The app runs the way it ships: a production build, started with `next start`. It builds into its own folder
   // (.next-e2e) so a developer's .next is never touched. Every setting is given here on purpose: Next would otherwise
@@ -87,7 +88,7 @@ export async function startApp(): Promise<{ stop(): Promise<void>; log(): string
     CRON_SECRET: "e2e-cron-secret",
     DB_POOL_MAX: "1", // the in-process Postgres is one session; the app takes one connection and the checks use another
     PORT: String(PORT),
-    FANSAPI_BASE_URL: `http://localhost:${FANS_PORT}/api`,
+    OFMAPI_BASE_URL: ofmapi.base,
     AI_PROVIDER: "ollama",
     OLLAMA_URL: `http://localhost:${OLLAMA_PORT}`,
     REPLY_DEBOUNCE_MS: "200",
@@ -122,7 +123,7 @@ export async function startApp(): Promise<{ stop(): Promise<void>; log(): string
     log: () => serverLog,
     async stop() {
       server.kill();
-      fansApi.close();
+      await ofmapi.stop();
       ollama.close();
       await testDb?.stop();
       fs.rmSync(tmp, { recursive: true, force: true });
