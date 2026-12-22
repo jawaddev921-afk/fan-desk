@@ -203,14 +203,14 @@ async function decideReply(s: Settings, fan: Fan, history: Message[], profile: s
   const first = await decideOnce(s, fan, history, profile, client);
   const late = () => Date.now() - t0 > RETRY_BUDGET_MS(client);
   const last = history.at(-1);
-  const flirty = last?.source === "fan" && isFlirty(last.text);
+  const flirty = last?.source === "fan" && isFlirty(last.text) && !needsPerson(last.text); // "a custom video" is a sales word, but a person answers it
   const plainQuestion = last?.source === "fan" && isQuestion(last.text) && !SPAMMY.test(last.text);
   const greeting = last?.source === "fan" && isGreeting(last.text);
   if (first.decision.intent === "spam" && (plainQuestion || greeting)) first.decision.intent = "casual"; // a small model calls a sensitive question, or a plain "hi", spam
   const failed = first.decision.needs_human || first.decision.intent === "spam" || !first.decision.reply.trim() || (flirty && refusesFlirting(first.decision.reply));
   const soft = failed && (first.decision.needs_human || !first.decision.reply.trim()) && last?.source === "fan" && !needsPerson(last.text); // a hand-off or silence with no real reason behind it
   const job = /Her next text has this job:/.test(profile);
-  const redo = failed ? (job && JOB_NUDGE) || (last?.source === "fan" && isFlirty(last.text) && NUDGE) || (soft && SOFT_NUDGE) : !first.decision.needs_human && soundsLikeSupport(first.decision.reply) ? VOICE_NUDGE : !first.decision.needs_human && repeatsEarlier(first.decision.reply, history) ? repeatNudge(history) : "";
+  const redo = failed ? (job && JOB_NUDGE) || (flirty && NUDGE) || (soft && SOFT_NUDGE) : !first.decision.needs_human && soundsLikeSupport(first.decision.reply) ? VOICE_NUDGE : !first.decision.needs_human && repeatsEarlier(first.decision.reply, history) ? repeatNudge(history) : "";
   let result = first;
   if (redo && !late()) {
     const again = await decideOnce(s, fan, history, profile + redo, client);
@@ -648,7 +648,7 @@ export async function fillFacts(accountId: string, fanId: string): Promise<{ add
   try {
     out = client ? await client.chat(FACTS_PROMPT, chat.slice(-12000), FACTS_SCHEMA) : await ollamaJson(FACTS_PROMPT, chat.slice(-6000), FACTS_SCHEMA);
   } catch (err) {
-    throw new HttpError(502, err instanceof Error ? err.message : "The AI could not read this chat. Try again.");
+    throw new HttpError(502, err instanceof Error ? err.message : "Jazz could not read this chat. Try again.");
   }
   await store.recordUsage(accountId, client?.model ?? `ollama:${config.ollamaModel}`, out.input, out.output);
   const parsed = parseFacts(out.content);
