@@ -265,19 +265,6 @@ export async function fanIdsInList(accountId: string, listId: number, onlyUnassi
   return rows.map((r) => r.fan_id);
 }
 
-export async function unassignedFanIds(accountId: string, fanIds: string[]): Promise<string[]> {
-  if (!fanIds.length) return [];
-  const rows = await db.all<{ fan_id: string }>("SELECT fan_id FROM fans WHERE account_id = ? AND fan_id = ANY(?::text[]) AND assigned_user_id IS NULL", [accountId, fanIds]);
-  return rows.map((r) => r.fan_id);
-}
-
-export async function assignedCount(accountId: string, fanIds: string[]): Promise<number> {
-  if (!fanIds.length) return 0;
-  const row = await db.one<{ n: number }>("SELECT COUNT(*)::int AS n FROM fans WHERE account_id = ? AND fan_id = ANY(?::text[]) AND assigned_user_id IS NOT NULL", [accountId, fanIds]);
-  return row?.n ?? 0;
-}
-
-
 export async function fanCounts(accountId: string): Promise<{ total: number; read: number; fans: number; spendRead: number; human: number; hot: number }> {
   const row = await db.one<{ total: number; read: number; fans: number; spendRead: number; human: number; hot: number }>(
     `SELECT COUNT(*) FILTER (WHERE has_chat) AS total,

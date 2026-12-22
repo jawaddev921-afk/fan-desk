@@ -81,7 +81,7 @@ function Fields({ account }: { account: AccountView }) {
           <input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div>
-          <label htmlFor="f-mode">When AI replies</label>
+          <label htmlFor="f-mode">When {AI_NAME} replies</label>
           <Select id="f-mode" value={mode} onChange={(v) => setMode(v === "auto" ? "auto" : "draft")} options={[{ value: "draft", label: "Draft: a person approves each reply" }, { value: "auto", label: "Auto: send by itself (holds risky replies)" }]} />
         </div>
       </div>
@@ -93,7 +93,7 @@ function Fields({ account }: { account: AccountView }) {
       <h3>Rules and hand-off</h3>
       <label htmlFor="f-rules">Rules (one per line)</label>
       <textarea id="f-rules" value={rules} onChange={(e) => setRules(e.target.value)} />
-      <label htmlFor="f-threshold">Send fans who already spent at least this much straight to a human ($, empty = off)</label>
+      <label htmlFor="f-threshold">Send fans who already spent at least this much straight to a person ($, empty = off)</label>
       <input id="f-threshold" type="number" min="0" step="1" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
 
       <h3>Auto-send limits</h3>

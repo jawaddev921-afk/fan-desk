@@ -2,9 +2,9 @@
 import "server-only";
 import { z } from "zod";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
-import type { TeamPermission } from "../accounts/types.ts";
+import { takesChats, type TeamPermission } from "../accounts/types.ts";
 import { assertOwnChat, ownChatsOnly, requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
-import { addFact, holderOfMessage, assignedCount, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting, unassignedFanIds } from "./queries.ts";
+import { addFact, holderOfMessage, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting } from "./queries.ts";
 import { membersOf } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
@@ -149,8 +149,6 @@ export const nicknameHandler: Handler = async (ctx) => {
     // Assigning chats is team management (Team Manager / Supervisor / Owner).
     const ownerId = account.user_id;
     const members = await membersOf(ownerId);
-    const actorMember = members.find((m) => m.user_id === ctx.user.id);
-    const actorRole = ctx.user.id === ownerId ? "Owner" : (actorMember?.role ?? "");
     if (ctx.user.id !== ownerId) {
       const actorOwner = await requirePermission(ctx.user.id, "team.assign_creators");
       if (actorOwner !== ownerId) throw new HttpError(403, "You do not have permission for that.");
@@ -158,10 +156,8 @@ export const nicknameHandler: Handler = async (ctx) => {
     if (body.assignedUserId !== null) {
       const target = members.find((m) => m.user_id === body.assignedUserId && m.status === "active");
       if (!target) throw new HttpError(400, "Pick an active team member.");
-      // Chatters handle chats. Supervisors/Owners are superior; don't assign chats to them. Team Manager cannot assign to superior roles.
-      if (["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(target.role)) throw new HttpError(400, "Pick a chatter to assign this chat to.");
+      if (!takesChats(target)) throw new HttpError(400, "Pick a chatter to assign this chat to.");
       if ((await awayNow(ownerId)).has(target.user_id)) throw new HttpError(400, `${target.name ?? target.email} is away right now. Pick someone who is working.`);
-      if (actorRole === "Team Manager" && ["Owner", "Supervisor"].includes(target.role)) throw new HttpError(403, "You cannot assign chats to a superior role.");
     }
     await setAssigned(account.account_id, fan.fan_id, body.assignedUserId, ctx.user.id);
     if (body.assignedUserId !== null && body.assignedUserId !== fan.assigned_user_id) await handOffChat(ctx.user.id, body.assignedUserId, { ownerId, accountId: account.account_id, fanId: fan.fan_id, summary: await handoffSummary(account.account_id, fan) });
@@ -170,63 +166,6 @@ export const nicknameHandler: Handler = async (ctx) => {
 };
 
 export const notificationsHandler: Handler = async (ctx) => notificationsOf((await requireAccountAccess(ctx)).account_id, await ownChatsOnly(ctx.user.id));
-
-const AssignBody = z.object({
-  fanIds: z.array(z.string().min(1).max(120)).min(1).max(500),
-  assignedUserId: z.number().int().positive().nullable().optional(), // one assignee, or null to unassign
-  assignToUserIds: z.array(z.number().int().positive()).max(50).optional(), // round robin across these members
-  weights: z.array(z.object({ userId: z.number().int().positive(), weight: z.number().int().min(1).max(100) })).max(50).optional(),
-  onlyUnassigned: z.boolean().optional(),
-});
-
-/** Bulk assign (or unassign) chats to team members. Team Manager / Supervisor / Owner only. */
-export const assignHandler: Handler = async (ctx) => {
-  const account = await requireAccountAccess(ctx);
-  const ownerId = account.user_id;
-  if (ctx.user.id !== ownerId) {
-    const actorOwner = await requirePermission(ctx.user.id, "team.assign_creators");
-    if (actorOwner !== ownerId) throw new HttpError(403, "You do not have permission for that.");
-  }
-  const body = parseBody(AssignBody, await ctx.json());
-  const members = await membersOf(ownerId);
-  const active = new Set(members.filter((m) => m.status === "active").map((m) => m.user_id));
-  const away = await awayNow(ownerId); // someone on approved time off is not handed chats
-  const actorMember = members.find((m) => m.user_id === ctx.user.id);
-  const actorRole = ctx.user.id === ownerId ? "Owner" : (actorMember?.role ?? "");
-  const canTakeChats = (m: { user_id: number; status: string; role: string; permissions: string[] }) => !away.has(m.user_id) && m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view");
-  const targetIds = body.onlyUnassigned ? await unassignedFanIds(account.account_id, body.fanIds) : body.fanIds;
-  const skipped = body.fanIds.length - targetIds.length;
-
-  // Weighted / round robin: distribute selected fans across selected chatters.
-  const weighted = (body.weights ?? []).filter((w) => {
-    const m = members.find((x) => x.user_id === w.userId);
-    return !!m && canTakeChats(m) && w.weight > 0;
-  });
-  const rrIds = weighted.length
-    ? weighted.flatMap((w) => Array(Math.min(100, Math.max(1, w.weight))).fill(w.userId))
-    : (body.assignToUserIds ?? []).filter((id) => {
-        const m = members.find((x) => x.user_id === id);
-        return !!m && canTakeChats(m);
-      });
-  if ((body.assignToUserIds && body.assignToUserIds.length > 0) || weighted.length > 0) {
-    if (!rrIds.length) throw new HttpError(400, "Pick active chatters who are not away (not supervisors/owners/managers).");
-    let i = 0;
-    for (const fanId of body.fanIds) {
-      await setAssigned(account.account_id, fanId, rrIds[i % rrIds.length]!);
-      i++;
-    }
-    return { ok: true, count: body.fanIds.length, mode: "round_robin" };
-  }
-
-  const assignedUserId = body.assignedUserId ?? null;
-  if (assignedUserId !== null) {
-    const target = members.find((m) => m.user_id === assignedUserId);
-    if (!target || !active.has(assignedUserId) || !canTakeChats(target)) throw new HttpError(400, "Pick an active chatter who is not away.");
-    if (actorRole === "Team Manager" && ["Owner", "Supervisor"].includes(target.role)) throw new HttpError(403, "You cannot assign chats to a superior role.");
-  }
-  for (const fanId of targetIds) await setAssigned(account.account_id, fanId, assignedUserId, ctx.user.id);
-  return { ok: true, count: targetIds.length, skipped };
-};
 
 const AssignListBody = z.object({
   listId: z.number().int().positive(),
@@ -246,11 +185,11 @@ export const assignListHandler: Handler = async (ctx) => {
   const body = parseBody(AssignListBody, await ctx.json());
   const members = await membersOf(ownerId);
   const away = await awayNow(ownerId);
-  const canTakeChats = (m: any) => !!m && !away.has(m.user_id) && m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view");
-  const weighted = (body.weights ?? []).filter((w) => canTakeChats(members.find((x) => x.user_id === w.userId)) && w.weight > 0);
+  const canTakeChats = (id: number) => members.some((m) => m.user_id === id && takesChats(m) && !away.has(id));
+  const weighted = (body.weights ?? []).filter((w) => canTakeChats(w.userId) && w.weight > 0);
   const ids = weighted.length
     ? weighted.flatMap((w) => Array(Math.min(100, Math.max(1, w.weight))).fill(w.userId))
-    : (body.assignToUserIds ?? []).filter((id) => canTakeChats(members.find((x) => x.user_id === id)));
+    : (body.assignToUserIds ?? []).filter(canTakeChats);
   if (!ids.length) throw new HttpError(400, "Pick active chatters who are not away.");
   const fanIds = await fanIdsInList(account.account_id, body.listId, !!body.onlyUnassigned);
   let i = 0;
@@ -279,7 +218,7 @@ export const assignmentOverviewHandler: Handler = async (ctx) => {
   const [counts, members] = await Promise.all([assignmentCounts(account.account_id), membersOf(account.user_id)]);
   const held = new Map(counts.map((c) => [c.user_id, c.n]));
   const by = members
-    .filter((m) => m.status === "active" && m.permissions.includes("inbox.view") && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role))
+    .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email, count: held.get(m.user_id) ?? 0 }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   const unassigned = held.get(null) ?? 0;

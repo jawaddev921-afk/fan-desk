@@ -7,7 +7,7 @@ import { AI_NAME } from "@/config/ai.ts";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
-import { can } from "@/features/accounts/types.ts";
+import { can, takesChats } from "@/features/accounts/types.ts";
 import { FanListItem } from "@/features/inbox/components/FanListItem.tsx";
 import { NotificationsBell } from "@/features/inbox/components/NotificationsBell.tsx";
 import { previewOf } from "@/features/inbox/schema.ts";
@@ -68,7 +68,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
     if (!canAssign) return;
     void call<{ members: { user_id: number; name: string; email: string; status: string; role: string; permissions: string[] }[]; groups?: { id: number; name: string; member_ids: number[] }[] }>("GET", "/api/team")
       .then((t) => {
-        const eligible = t.members.filter((m) => m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view"));
+        const eligible = t.members.filter(takesChats);
         setAssignees(eligible.map((m) => ({ id: m.user_id, name: m.name || m.email })));
         setGroups((t.groups ?? []).map((g) => ({ id: g.id, name: g.name, member_ids: g.member_ids.filter((id) => eligible.some((m) => m.user_id === id)) })));
       })
@@ -126,7 +126,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   const importing = account?.sync.status === "running" || account?.roster.status === "running";
   useEffect(() => {
     if (!importing) return;
-    const t = setInterval(() => void refreshMe().catch(() => {}), 4000);
+    const t = setInterval(() => { if (!document.hidden) void refreshMe().catch(() => {}); }, 4000);
     return () => clearInterval(t);
   }, [importing, refreshMe]);
 
@@ -207,7 +207,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
           </div>
           <ImportStatus />
           {account.note && <div className="note">{account.note}</div>}
-          {!account.aiEnabled && <div className="note">AI is OFF for this account. Turn it on in the {AI_NAME} tab.</div>}
+          {!account.aiEnabled && <div className="note">{AI_NAME} is off for this account. Turn it on in the {AI_NAME} tab.</div>}
           <FlashNote />
           <div>
             {fans === null ? (
@@ -223,7 +223,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                   tags={
                     <>
                       {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
-                      {f.mode === "human" && <span className="tag human">with a human</span>}
+                      {f.mode === "human" && <span className="tag human">with a person</span>}
                       {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
                       {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
                       {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}

@@ -8,7 +8,7 @@ import { apiMessage, createOfmApi, type ImportHooks } from "../../lib/integratio
 import { checkVeniceKey, veniceClient, type VeniceClient } from "../../lib/integrations/venice.ts";
 import { VENICE_MODELS } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
-import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget } from "./types.ts";
+import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, takesChats, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget } from "./types.ts";
 import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
 import { defaultSettings } from "./schema.ts";
 
@@ -527,7 +527,7 @@ export async function listLeaves(viewerId: number, now = Date.now()): Promise<Te
       chats: isAway && manager ? await chatsHeldBy(ownerId, r.user_id) : 0,
     });
   }
-  const chatters = members.filter((m) => m.status === "active" && m.permissions.includes("inbox.view") && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role)).length;
+  const chatters = members.filter(takesChats).length;
   return { items, manager, chatters };
 }
 

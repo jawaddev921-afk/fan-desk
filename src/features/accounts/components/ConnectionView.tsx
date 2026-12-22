@@ -66,7 +66,7 @@ export function ConnectionView() {
       <div className="card">
         <h2>Connect your OFMAPI key</h2>
         <ol className="steps">
-          <li>Sign up at <a href="https://app.onlyfansapi.com" target="_blank" rel="noreferrer">app.onlyfansapi.com</a> and connect the OnlyFans account there.</li>
+          <li>Sign up at <a href="https://ofmapi.com/signup" target="_blank" rel="noreferrer">ofmapi.com</a> and connect the OnlyFans account there.</li>
           <li>Open <b>API Keys</b> → <b>Create API Key</b> and copy it (it is shown only once).</li>
           <li>Paste it below. Give the key only the access you need.</li>
         </ol>
@@ -91,7 +91,7 @@ export function ConnectionView() {
             disabled={!canManage}
             onClick={() =>
               void run(async () => {
-                if (!(await confirm("Remove your OFMAPI key and delete its chats from Fan Desk? The AI will stop replying. You can connect again and every chat is imported again.", "Disconnect"))) return;
+                if (!(await confirm(`Remove your OFMAPI key and delete its chats from Fan Desk? ${AI_NAME} will stop replying. You can connect again and every chat is imported again.`, "Disconnect"))) return;
                 const r = await call<{ me: MeView }>("DELETE", "/api/connection");
                 setMe(r.me);
               })
@@ -104,8 +104,8 @@ export function ConnectionView() {
       </div>
 
       <div className="card">
-        <div className="row"><h2 className="grow">Live messages</h2>{wh.registered ? <span className="pill ok">Live</span> : <span className="pill warn">Manual sync only</span>}</div>
-        {wh.registered ? <div className="ok">Webhook registered. New fan messages arrive instantly.</div> : <div className="muted">No webhook yet, so new messages arrive when you press Sync in the Inbox (it uses credits).</div>}
+        <div className="row"><h2 className="grow">Live messages</h2>{wh.registered ? <span className="pill ok">Live</span> : <span className="pill warn">No webhook</span>}</div>
+        {wh.registered ? <div className="ok">Webhook registered. New fan messages arrive instantly.</div> : <div className="muted">No webhook yet, so new messages arrive by themselves within about a minute.</div>}
         {wh.error && <div className="err">{wh.error}</div>}
         {!wh.publicUrlConfigured ? (
           wh.registered ? null : <div className="note">This server has no public HTTPS address configured (<code>PUBLIC_URL</code>), so a webhook cannot be registered yet.</div>

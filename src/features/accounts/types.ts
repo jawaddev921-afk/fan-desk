@@ -137,7 +137,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { id: "izzy.setup_content", permission: "izzy.setup_content", label: "Access Jazz Setup - Content", help: "Edit the creator profile, Train answers, products, bumps, scripts, updates and fan-list content, and try Jazz.", status: "live" },
       { id: "izzy.setup_settings", permission: "izzy.setup_settings", label: "Access Jazz Setup - Settings", help: "Change Jazz settings, voice, reply mode, targeting and advanced options.", status: "live" },
       { id: "izzy.turn_off", permission: "izzy.turn_off", label: "Turn off Jazz", help: "Turn Jazz off for an account (master switch, chats and settings).", status: "live" },
-      { id: "izzy.turn_on_escalated", permission: "izzy.turn_on_escalated", label: "Turn on Jazz for Escalated Chats", help: "Hand a chat that went to a human back to Jazz.", status: "live" },
+      { id: "izzy.turn_on_escalated", permission: "izzy.turn_on_escalated", label: "Turn on Jazz for Escalated Chats", help: "Hand a chat that went to a person back to Jazz.", status: "live" },
       { id: "izzy.turn_on_time_wasters", permission: "izzy.turn_on_time_wasters", label: "Turn on Jazz for Time Wasters", help: "Change the Exclude time wasters targeting rule (whether Jazz keeps replying to them).", status: "live" },
       { id: "izzy.enable_auto", permission: "izzy.enable_auto", label: "Turn on auto-send", help: "Let Jazz send some replies without a person approving them, and resume auto-send after it was paused.", status: "live" },
     ],
@@ -219,6 +219,10 @@ export const BUILTIN_ROLES: readonly { name: string; permissions: readonly TeamP
  * permission lists say; two people of the same rank cannot touch each other. Roles not listed here fall back to the permission-subset rule.
  */
 export const ROLE_RANK: Record<string, number> = { Owner: 4, Supervisor: 3, "Account Manager": 2, "Team Manager": 2, Chatter: 1 };
+
+/** Who chats may be given to: active, may open the inbox, and not a built-in manager (a custom role counts as a chatter). Being away is checked by the caller. */
+export const takesChats = (m: { status: string; role: string; permissions: readonly string[] }): boolean =>
+  m.status === "active" && m.permissions.includes("inbox.view") && (ROLE_RANK[m.role] ?? 1) < 2;
 
 /** One line on what each built-in role is for, shown on the Team page so nobody has to guess what is theirs to do. */
 const ROLE_PURPOSE: Record<string, string> = {

@@ -1,7 +1,7 @@
 import "server-only";
 import { isAvatarUrl } from "@/features/inbox/schema.ts";
 import { accessibleAccounts, accountsOfUser, getConnection, membersOf, membershipOf, parsePermissions, type Account } from "@/features/accounts/queries.ts";
-import { TEAM_PERMISSIONS, type AccountView, type MeView } from "@/features/accounts/types.ts";
+import { takesChats, TEAM_PERMISSIONS, type AccountView, type MeView } from "@/features/accounts/types.ts";
 import { IMPORT_DAILY_CALLS, parseSettings } from "@/features/accounts/schema.ts";
 import { aiKeyInfo, assertOwnChat, ownChatsOnly, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
 import { outboxOfFan, pendingByFan, pendingCount } from "@/features/assistant/queries.ts";
@@ -95,7 +95,7 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const names = await userNames([...new Set(approver.values())]);
   const messages = (await recentMessages(account.account_id, fan.fan_id, 200)).map(({ of_id, ...m }) => ({ ...m, sentBy: (of_id && names.get(approver.get(of_id) ?? -1)) || null, media: m.media.map(({ url, ...rest }) => ({ ...rest, viewable: url != null && !rest.gone })) }));
   const assignees = (await membersOf(account.user_id))
-    .filter((m) => m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view"))
+    .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email }));
   return { fan, messages, outbox, topPercent: await spendTopPercent(account.account_id, fan.total_spend), facts: await factsOf(account.account_id, fan.fan_id), flowList: (await itemsOf(account.account_id, "flow")).map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows: await flowRunsOf(account.account_id, fan.fan_id), payments: await paymentsOfFan(account.account_id, fan.fan_id), assignees };
 };

@@ -7,7 +7,7 @@ import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, CopyIcon, FilterIcon, InfoIcon, ListIcon, LockIcon, PencilIcon, PlusIcon, SearchIcon, SortIcon, TrashIcon, UserIcon, UsersIcon } from "@/components/common/icons.tsx";
-import { can, defaultSection, PERMISSION_GROUPS, rolePurpose, TEAM_PERMISSIONS, teamSections, type AccountView, type MeView, type PermissionColumn, type TeamAccess, type TeamPermission, type TeamRole, type TeamSection } from "../types.ts";
+import { can, defaultSection, takesChats, PERMISSION_GROUPS, rolePurpose, TEAM_PERMISSIONS, teamSections, type AccountView, type MeView, type PermissionColumn, type TeamAccess, type TeamPermission, type TeamRole, type TeamSection } from "../types.ts";
 import { MoveChatsDialog } from "./MoveChatsDialog.tsx";
 import { TeamAlerts } from "./TeamAlerts.tsx";
 import { TeamNeedsYou } from "./TeamNeedsYou.tsx";
@@ -1145,7 +1145,7 @@ function OwnerTeam({ me }: { me: MeView }) {
 
           <div className="tm-work-cols tm-quiet">
             <div className="tm-work-col">
-              <TeamAlerts chatters={team.members.filter((m) => m.status === "active" && m.permissions.includes("inbox.view") && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role)).map((m) => ({ id: m.user_id, label: whoOf(m) }))} />
+              <TeamAlerts chatters={team.members.filter(takesChats).map((m) => ({ id: m.user_id, label: whoOf(m) }))} />
               {can(me, "team.assign_creators") && <AssignmentOverview />}
             </div>
             <div className="tm-work-col">
@@ -1153,7 +1153,7 @@ function OwnerTeam({ me }: { me: MeView }) {
               {can(me, "team.assign_creators") && (
                 <GroupsPanel
                   groups={team.groups ?? []}
-                  members={team.members.filter((m) => m.status === "active" && !["Owner", "Supervisor", "Team Manager", "Account Manager"].includes(m.role) && m.permissions.includes("inbox.view"))}
+                  members={team.members.filter(takesChats)}
                   reload={load}
                 />
               )}
