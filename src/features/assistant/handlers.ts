@@ -89,7 +89,7 @@ export const replyHandler: Handler = async (ctx) => {
 };
 
 /**
- * Called by the host's cron (vercel.json, every minute): drafts and sends what is due, continues the imports that are running, and once an hour cleans up.
+ * Called by the host's cron (vercel.json, hourly backup to the Railway worker): drafts and sends what is due, continues the imports that are running, and once an hour cleans up.
  * Vercel sends `Authorization: Bearer <CRON_SECRET>`. Without CRON_SECRET the endpoint does not exist.
  */
 export const cronTickHandler: PublicHandler = async ({ req }) => {
