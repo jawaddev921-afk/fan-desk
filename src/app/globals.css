@@ -1093,6 +1093,7 @@ dialog.modal.xl > .modal-body { padding: 0; gap: 0; overflow: hidden; }
 .sim-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: sim-blink 1.2s infinite ease-in-out; }
 .sim-typing i:nth-child(2) { animation-delay: 0.2s; } .sim-typing i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes sim-blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+.msg.leaving { opacity: 0.75; }
 .sim-input { display: flex; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--white-a08); }
 .sim-input input { flex: 1; }
 .sim-input button { width: 44px; padding: 0; display: grid; place-items: center; }
@@ -1157,7 +1158,7 @@ dialog.modal.sm .modal-foot { border-top: 0; padding-top: 4px; }
 .loading-text i:nth-child(2) { animation-delay: 0.2s; }
 .loading-text i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes loading-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .loading-ring { animation-duration: 3s; } .loading-text i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .loading-ring { animation-duration: 3s; } .loading-text i, .sim-typing i { animation: none; } }
 
 /* Skeleton: grey lines where the content will be, with a light that sweeps across (transform only) */
 .skeleton { display: grid; gap: 12px; padding: 18px; border-radius: 12px; background: var(--white-a03); }

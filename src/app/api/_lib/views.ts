@@ -5,6 +5,7 @@ import { takesChats, TEAM_PERMISSIONS, type AccountView, type MeView } from "@/f
 import { IMPORT_DAILY_CALLS, parseSettings } from "@/features/accounts/schema.ts";
 import { aiKeyInfo, assertOwnChat, ownChatsOnly, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
 import { outboxOfFan, pendingByFan, pendingCount } from "@/features/assistant/queries.ts";
+import { jazzIsWriting } from "@/features/assistant/service.ts";
 import { FAN_SORTS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, isCreatorChat, listFans, recentMessages, spendTopPercent } from "@/features/inbox/queries.ts";
 import { userNames } from "@/features/auth/queries.ts";
 import { requireFanId } from "@/features/inbox/service.ts";
@@ -15,7 +16,7 @@ import type { OutboxView } from "@/features/assistant/types.ts";
 import type { FactView, FanRow, FanView, FlowInfo, FlowRunView, MessageView, PaymentView } from "@/features/inbox/types.ts";
 
 /** A fan's chat with the AI drafts waiting for approval: the one API answer that mixes two features. */
-export type FanDetail = { fan: FanView; messages: MessageView[]; outbox: OutboxView[]; topPercent: number | null; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; payments: PaymentView[]; assignees: { id: number; name: string }[] };
+export type FanDetail = { fan: FanView; messages: MessageView[]; outbox: OutboxView[]; /** Jazz is writing a reply in this chat now. */ jazzWriting: boolean; topPercent: number | null; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; payments: PaymentView[]; assignees: { id: number; name: string }[] };
 
 // Read models: screens that mix data from several features. Features own their writes; this layer only reads.
 
@@ -102,5 +103,5 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const assignees = (await membersOf(account.user_id))
     .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email }));
-  return { fan, messages, outbox, topPercent: await spendTopPercent(account.account_id, fan.total_spend), facts: await factsOf(account.account_id, fan.fan_id), flowList: (await itemsOf(account.account_id, "flow")).map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows: await flowRunsOf(account.account_id, fan.fan_id), payments: await paymentsOfFan(account.account_id, fan.fan_id), assignees };
+  return { fan, messages, outbox, jazzWriting: await jazzIsWriting(account, fan), topPercent: await spendTopPercent(account.account_id, fan.total_spend), facts: await factsOf(account.account_id, fan.fan_id), flowList: (await itemsOf(account.account_id, "flow")).map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows: await flowRunsOf(account.account_id, fan.fan_id), payments: await paymentsOfFan(account.account_id, fan.fan_id), assignees };
 };

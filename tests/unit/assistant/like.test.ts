@@ -9,9 +9,12 @@ const sends: { fan: string; text: string }[] = [];
 const asked: string[][] = [];
 let refuse = false;
 let silent = false;
+let reply = ""; // what the model writes; empty = no credits
+let hangUp = () => {};
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
-  if (url.pathname.endsWith("/chat/completions") && silent) return true; // the model never answers
+  if (url.pathname.endsWith("/chat/completions") && silent) return (hangUp = () => req.socket.destroy()), true; // the model never answers
+  if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (!send && req.method !== "PATCH") return false;
@@ -37,8 +40,9 @@ const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");
 const creator = await import("../../../src/features/creator/service.ts");
 const inbox = await import("../../../src/features/inbox/service.ts");
+const { getFan } = await import("../../../src/features/inbox/queries.ts");
 const store = await import("../../../src/features/assistant/queries.ts");
-const { runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
+const { jazzIsWriting, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
 startAssistant({ loop: false });
 
 after(async () => {
@@ -208,20 +212,26 @@ test("replies cannot be switched on with nothing to write with; when the writer 
 test("a reply that never comes back does not stop the sends, and its chat goes to a person after the time limit", async () => {
   await db.run("UPDATE fans SET mode = 'assistant', handoff_reason = NULL WHERE account_id = ? AND fan_id = '777'", [A]);
   await db.run("INSERT INTO reply_jobs (account_id, fan_id, run_at) VALUES (?, '777', 0) ON CONFLICT (account_id, fan_id) DO UPDATE SET run_at = 0", [A]);
+  const writing = async () => jazzIsWriting((await accounts.getAccount(A))!, (await getFan(A, "777"))!);
+  assert.equal(await writing(), true); // waiting for its turn
   silent = true;
   try {
     const stuck = runWorkerTick(1500);
     await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await db.all("SELECT 1 FROM reply_jobs WHERE fan_id = '777'")).length, 0);
+    assert.equal(await writing(), true); // the model is on it
     await db.run("INSERT INTO outbox (id, account_id, fan_id, text, source, status, approved_by, created_at, updated_at, next_attempt_at) VALUES ('ok1', ?, '904', 'approved one', 'human', 'queued', ?, 1, 1, 0)", [A, user.id]);
     await runWorkerTick(1500); // the next round, while the first still waits
     assert.equal((await db.one<{ status: string }>("SELECT status FROM outbox WHERE id = 'ok1'"))!.status, "sent");
     await stuck;
   } finally {
     silent = false;
+    hangUp(); // else the test file waits a minute for the model's own time limit
   }
   const fan = await db.one<{ mode: string; handoff_reason: string }>("SELECT mode, handoff_reason FROM fans WHERE account_id = ? AND fan_id = '777'", [A]);
   assert.equal(fan!.mode, "human");
   assert.match(fan!.handoff_reason, /could not write a reply: took longer than/);
+  assert.equal(await writing(), false);
 });
 
 test("a restricted topic: one warning as a draft, then a person; the grave ones and other creators never wait for a warning", async () => {
@@ -247,11 +257,38 @@ test("a restricted topic: one warning as a draft, then a person; the grave ones 
   assert.deepEqual(await says(903, "let's meet up, buy my new video"), { mode: "assistant", reason: null, drafts: 0 }); // another creator: left alone
 });
 
+test("a fan asks for a set she sells: it is attached, locked at its price; one he already paid for waits for a person", async () => {
+  await creator.createItem(A, "product", true, { name: "Stories set", price: 9.99, description: "", tags: [], progression: 1, bundle: false, media: [{ id: "501", type: "photo" }, { id: "502", type: "video" }] });
+  let n = 9300;
+  const asks = async (fan: number, text: string) => {
+    await event("messages.received", `st${++n}`, { from_user_id: fan, conversation_id: "c", message: { id: n, text, created_at: new Date().toISOString(), user: { id: fan, username: `u${fan}`, name: "Lalo" } } });
+    await db.run("UPDATE fans SET ai_mode = 'auto' WHERE account_id = ? AND fan_id = ?", [A, String(fan)]);
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    return db.one<{ status: string; price: number | null; media: string[] | null; error: string | null }>("SELECT status, price, media, error FROM outbox WHERE account_id = ? AND fan_id = ? ORDER BY created_at DESC LIMIT 1", [A, String(fan)]);
+  };
+  try {
+    reply = "here you go babe, all yours";
+    assert.deepEqual(await asks(905, "can you send me your story set"), { status: "queued", price: 9.99, media: ["501", "502"], error: null });
+    reply = "mm nice, tell me about your day";
+    assert.deepEqual(await asks(906, "hi there"), { status: "queued", price: null, media: null, error: null });
+    await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price, opened, media) VALUES (?, '907', 'out', 'human', 'my set', 1, 9.99, TRUE, '[{\"id\":\"502\"}]')", [A]);
+    reply = "here you go again";
+    const again = await asks(907, "send me the stories set");
+    assert.equal(again!.status, "draft");
+    assert.match(again!.error!, /already paid for something in "Stories set"/);
+  } finally {
+    reply = "";
+  }
+});
+
 test("the reasons for a hand-off come from a fixed list, and ordinary talk is not a restricted topic", async () => {
-  const { handoffLabel, restrictedTopic } = await import("../../../src/features/assistant/schema.ts");
+  const { handoffLabel, notArrived, restrictedTopic } = await import("../../../src/features/assistant/schema.ts");
   assert.equal(handoffLabel("Fan sent multiple messages in quick succession, likely spamming."), "Spam");
   assert.equal(handoffLabel("wants a custom video"), "Custom request");
   assert.equal(handoffLabel(""), "Needs a person");
+  for (const yes of ["havent got it", "its like text", "i didn\u2019t get the video", "cant open it", "where is my set?"]) assert.equal(notArrived(yes), true, yes);
+  for (const no of ["can you send me your stories set", "i never got married", "where are you from?", "it's like magic", "can you see it"]) assert.equal(notArrived(no), false, no);
   assert.equal(handoffLabel("AI could not answer (invalid JSON from Venice)"), "AI could not answer (invalid JSON from Venice)");
   for (const ok of ["nice to meet you", "i'm 10 minutes away from work", "are you this hot in real life", "i am 35", "i want to meet your dog", "just a minor thing"]) assert.equal(restrictedTopic(ok), null, ok);
   assert.equal(restrictedTopic("wanna meet you so bad")?.topic, "Meeting in real life");

@@ -24,6 +24,10 @@ const RESTRICTED: [RegExp, Restricted][] = [
 export const restrictedTopic = (text: string): Restricted | null => RESTRICTED.find(([re]) => re.test(text.replace(/[\u2018\u2019]/g, "'")))?.[1] ?? null;
 export const violation = (topic: string) => `Potential Terms of Service violation: fan brought up ${topic}`;
 
+/** "I haven't got it", "it's just text": what he was promised is not there. Only a person can look and send it. */
+export const notArrived = (text: string) =>
+  /\b((have ?n'?t|did ?n'?t|have not|did not|never) (got|get|gotten|receive|received) (it|them|anything|any|the|my|your)\b|(can'?t|cannot|can not) (open|unlock|view) (it|them|this|that|the|my|your)\b|(it'?s|its|it is) (just |only |like )+(a )?text\b|where(('?s| is) (it|my|the (set|video|pics?|photos?))\b| are (they|my|the (pics|photos|videos))\b))/i.test(text.replace(/[\u2018\u2019]/g, "'"));
+
 const LABELS: [RegExp, string][] = [
   [/custom|bespoke|personali[sz]ed/i, "Custom request"],
   [/refund|charge ?back|complain|upset|angry/i, "Refund or complaint"],

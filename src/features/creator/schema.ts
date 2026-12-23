@@ -749,16 +749,39 @@ export function fanTurnsSince(messages: readonly { source: string; created_at: n
 /** Fixes a reply in code where a small model is unreliable: the fan's @username is never used as a name, and "Lowercase" capitalization is applied as chosen. */
 /** A fan asking her to tell a story or give details: such an answer is longer than a usual text, so the length cap is doubled (it would otherwise cut the story down to its first sentence). */
 export const asksForStory = (text: string) => /\b(tell me|tell us|story|stories|experience|experiences|details|explain|describe|what happened|how did|go on)\b/i.test(text);
+const nameWords = (t: string) => (t.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) => w.replace(/ies$/, "y").replace(/s$/, "")); // "story set" also means "Stories set"
+/** The live product the fan asks for by name ("send me your stories set"), or says yes to right after she named it. Null = nothing to attach. */
+export function askedProduct<T extends { name: string; price: number; media: unknown[] }>(products: T[], fanText: string, herLast: { text: string; price: number | null } | null): T | null {
+  const text = fanText.toLowerCase().replace(/[\u2018\u2019]/g, "'");
+  if (/\b(don'?t|dont|not|no|never|already|expensive|too much|cheaper|discount)\b/.test(text)) return null;
+  // only a plain yes: "yes send your other set" is about something else
+  const said = text.match(/[a-z']+/g) ?? [];
+  const yes = said.some((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|send|want)$/.test(w)) && said.every((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|please|pls|plz|send|want|i|it|me|that|babe|baby|do|now)$/.test(w));
+  const named = (t: string) => {
+    const said = new Set(nameWords(t));
+    return products
+      .filter((p) => p.price > 0 && p.media.length)
+      .map((p) => ({ p, words: nameWords(p.name).filter((w) => !["set", "bundle", "the", "and", "my"].includes(w)) }))
+      .filter((x) => x.words.length && x.words.every((w) => said.has(w)))
+      .sort((a, b) => b.words.length - a.words.length)[0]?.p ?? null; // "stories and boobs" is the bundle, not one of the two
+  };
+  const wants = /\b(send|sets?|bundle|pics?|photos?|videos?|vids?|buy|unlock|ppv)\b/.test(text);
+  return (wants ? named(text) : null) ?? (yes && herLast && !herLast.price ? named(herLast.text) : null);
+}
+
+/** The model wrote a locked PPV as words: the fan would get a promise with nothing attached. */
+export const fakesPpv = (reply: string) => /[([][^)\]]*locked PPV/i.test(reply);
+
 export function polishReply(reply: string, o: { username?: string | null; lowercase: boolean; emojis?: string[]; maxWords?: number }): string {
   // The notes we add to her earlier texts for the writer ((a bump message), (locked PPV $9 with 2 media)) are never part of what the fan reads: a model that copies one has it removed.
-  reply = reply.replace(/\s*\((?:an? (?:bump|mass|script)[^)]*|locked PPV[^)]*|\d+ media[^)]*|a script step[^)]*)\)/gi, "");
+  reply = reply.replace(/\s*[([](?:an? (?:bump|mass|script)|locked PPV|(?:sent )?\d+ media)[^)\]]*[)\]]/gi, "");
   const mention = (name: string) => new RegExp(`,?\\s*@${name}\\b([,!]?)`, "gi"); // "Hey there, @bob!" -> "Hey there!"
   let t = reply.trim();
   if (o.username) t = t.replace(mention(o.username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "$1");
   t = t.replace(mention("\\w+"), "$1").replace(/\s+([,!?.])/g, "$1").replace(/[ \t]{2,}/g, " ").trim();
   if (o.maxWords && t.split(/\s+/).length > o.maxWords) {
     // a real text is short: keep whole sentences while they fit (at least the first one)
-    const parts = t.match(/[^.!?\n]+[.!?]*\s*/g) ?? [t];
+    const parts = t.match(/(?:[^.!?\n]|\.(?=\d))+[.!?]*\s*/g) ?? [t];
     let kept = "";
     for (const s of parts) { if (kept && (kept + s).trim().split(/\s+/).length > o.maxWords) break; kept += s; }
     // a one- or two-word first sentence ("honestly?") would be all that is left: keep the next sentence whole too, if the two are not twice the limit; else cut at the limit

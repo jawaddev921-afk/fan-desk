@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
 
 // A stand-in for the local model that keeps the last request, so the test can read the prompt the writer really sent.
+let refuses = false;
 let seen: { system: string; user: string; all: string } | null = null;
 const model = http.createServer(async (req, res) => {
   let raw = "";
@@ -11,7 +12,7 @@ const model = http.createServer(async (req, res) => {
   const body = JSON.parse(raw);
   seen = { system: body.messages[0].content, user: body.messages.at(-1).content, all: JSON.stringify(body.messages) };
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ message: { content: JSON.stringify({ intent: "casual", needs_human: false, handoff_reason: "", reply: "hey babe, I'm good! what about you?", summary: "Says hello." }) }, prompt_eval_count: 10, eval_count: 5 }));
+  res.end(JSON.stringify({ message: { content: JSON.stringify(refuses ? { intent: "casual", needs_human: true, handoff_reason: "unclear", reply: "", summary: "" } : { intent: "casual", needs_human: false, handoff_reason: "", reply: "hey babe, I'm good! what about you?", summary: "Says hello." }) }, prompt_eval_count: 10, eval_count: 5 }));
 });
 await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
 const pg = await startTestDb();
@@ -69,6 +70,16 @@ test("a fan asking if this is a bot is handed to a person by a rule, without ask
   await creator.updateBio("acct_prev", { not_creator_reply: "haha yes it's me babe, who else would it be?" }); // the creator wrote an answer: the model may use it
   const again = await previewReply("acct_prev", "are you a real person or a bot?");
   assert.notEqual(again.model, "rule");
+});
+
+test("a message the model will not answer goes to a person, never a stock line", async () => {
+  refuses = true;
+  try {
+    const r = await previewReply("acct_prev", "qwerty zxcvb?");
+    assert.deepEqual([r.reply, r.needsHuman, r.reason], ["", true, "unclear"]);
+  } finally {
+    refuses = false;
+  }
 });
 
 test("with no key of their own and no local model, Try says what to do", async () => {

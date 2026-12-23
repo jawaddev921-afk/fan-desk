@@ -9,15 +9,16 @@ import { HttpError } from "../../lib/http.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { rateLimit } from "../auth/service.ts";
 import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
-import { polishReply } from "../creator/schema.ts";
-import { handoffLabel, restrictedTopic, violation } from "./schema.ts";
+import type { ItemData } from "../creator/types.ts";
+import { askedProduct, fakesPpv, polishReply } from "../creator/schema.ts";
+import { handoffLabel, notArrived, restrictedTopic, violation } from "./schema.ts";
 import { asksAboutHer, asksForFacts, isBotQuestion, isCustomRequest } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
 import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
 import { recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
@@ -57,7 +58,8 @@ What you do:
 - Never offer a product she has already offered this fan (the notes after her earlier texts name them) unless he asks for it again: every tip or purchase deserves a different offer.
 - Whenever the fan asks anything about HER that one of the About-her lines answers (even in unusual words, like "unexpected facts about yourself" or "what makes you tick"), say that line's key (the word in [brackets]) in bio_field and answer from that line; if none fits, bio_field is "none".
 - When a fan asks about HER (age, where she is from, her job, pets, family, hobbies, looks), answer from the "About her" facts in the profile below: the first lines there answer exactly that. Say the fact in her voice in a few words, sometimes with a question back, or tease first ("guess 😏") and give it a message later; never answer with a different topic. Only if the fact is not listed, do not invent it: tease or ask him instead.
-- Notes in brackets after her earlier texts, like (a bump message) or (locked PPV $9 with 2 media), are for you only: NEVER write brackets or such notes in your reply.
+- Notes in brackets after her earlier texts, like (a bump message) or (locked PPV $9 with 2 media), are for you only: NEVER write brackets or such notes in your reply, round or square.
+- You can only write text: you cannot send or attach a photo, a video or a locked message. Never write as if one is sent, attached or on its way, unless you are told below that a set goes out with this reply.
 - Keep messages short (1-3 sentences), like a text, not an email: fragments are fine, at most one question, no lists, no "let me know if...".
 - Never state as fact anything about her content, videos, takedowns, schedule or what she "just posted" unless it is written above. If a fan asks something you cannot know, tease, keep it vague, or ask them something back.
 - Do not end every reply with a question: ask him something back in about half of your replies at most, otherwise just react or tease. Never add a new fact about her to fill the space.
@@ -155,7 +157,7 @@ const NEEDS_PERSON = /\b(underage|minor|(i'?m|im|i am) (1[0-7]|[1-9])\b|1[0-7] ?
 const SALES = /\b(how much|price|cost|buy|purchase|for sale|sell(ing)?|videos?|vids?|pics?|photos?|content|custom|bundle|sets?|send me|menu|worth|discount|cheaper|cheap|expensive|too much|lower|half price|deal|sale)\b/i;
 export const isFlirty = (text: string) => (FLIRTY.test(text) || SALES.test(text)) && !NEEDS_PERSON.test(text);
 /** Reasons only a person can handle (the same list the prompt gives): safety, meetings, refunds, bots, promises, custom orders. Everything else the model may not hand off by itself. */
-const needsPerson = (text: string) => NEEDS_PERSON.test(text) || isBotQuestion(text) || asksForFacts(text) || isCustomRequest.test(text) || /\b(talk to (her|the creator)|real her|speak to)\b/i.test(text);
+const needsPerson = (text: string) => NEEDS_PERSON.test(text) || isBotQuestion(text) || asksForFacts(text) || notArrived(text) || isCustomRequest.test(text) || /\b(talk to (her|the creator)|real her|speak to)\b/i.test(text);
 const SOFT_NUDGE = "\n\nThe fan's last message is an ordinary question or chat. It is NOT a reason to hand off. If the answer is in her profile facts, answer it in her voice in a few words. If it is not there, do not invent anything: tease, say something light and playful, and ask him something back. Set needs_human = false and write the reply.";
 const NUDGE = "\n\nThe fan's last message is flirty or about buying. That is normal here: it is NOT spam, NOT abuse and NOT a reason to hand off. If it is about buying, answer with the matching product, its price and how to get it. Set needs_human = false, intent = casual or buying, and write her flirty reply now (1-2 sentences).";
 
@@ -239,7 +241,10 @@ async function decideReply(s: Settings, fan: Fan, history: Message[], profile: s
   // The model refused a normal flirty message twice (small models do): her own closest saved answer is the draft, never silence or a hand-off.
   const refused = result.decision.needs_human || result.decision.intent === "spam" || !result.decision.reply.trim() || refusesFlirting(result.decision.reply);
   const softRefused = refused && (result.decision.intent !== "spam" || greeting) && last?.source === "fan" && !flirty && !needsPerson(last.text) && !asksAboutHer(last.text);
-  if (softRefused) return { decision: { ...result.decision, intent: "casual" as const, needs_human: false, handoff_reason: "", reply: closest ?? (greeting ? "hey you \u{1F618} how is your day going?" : "haha good question \u{1F618} what made you ask?"), summary: closest ? "The writer would not answer; her closest saved answer is the draft." : "The writer handed off an ordinary question; a light reply is the draft." }, usage: result.usage };
+  const instead = closest ?? (greeting ? "hey you \u{1F618} how is your day going?" : "");
+  if (softRefused && instead) return { decision: { ...result.decision, intent: "casual" as const, needs_human: false, handoff_reason: "", reply: instead, summary: closest ? "The writer would not answer; her closest saved answer is the draft." : "The writer handed off a greeting; a light reply is the draft." }, usage: result.usage };
+  // Asked twice and still no answer, and nothing of hers fits: a person answers. A stock line would not fit what he wrote.
+  if (softRefused) return { decision: { ...result.decision, intent: "casual" as const, needs_human: true, handoff_reason: result.decision.handoff_reason || `${AI_NAME} had no good answer`, reply: "" }, usage: result.usage };
   if (refused && fallback && flirty) return { decision: { ...result.decision, intent: "casual" as const, needs_human: false, handoff_reason: "", reply: fallback, summary: "The writer refused a normal flirty message; her closest saved answer is the draft." }, usage: result.usage };
   return result;
 }
@@ -276,6 +281,7 @@ export function checkLength(text: string): void {
 }
 
 const FACT_REASON = "Fan asks for a promise or a fact only the creator can give";
+const ARRIVED_REASON = "Fan says something did not arrive or does not open";
 const BOT_REASON = "Fan is suspicious";
 
 // ---- preview: what the writer would answer to a made-up fan message (nothing is stored, sent or counted)
@@ -304,6 +310,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
     return { reply: warn ?? "", needsHuman: !warn, reason: warn ? "" : violation(banned.topic), intent: "casual", summary: `The fan brought up: ${banned.topic}.`, model: "rule" };
   }
   if (!followUp && asksForFacts(message)) return { reply: "", needsHuman: true, reason: FACT_REASON, intent: "casual", summary: "The fan asks for a promise or a fact only the creator can give.", model: "rule" };
+  if (!followUp && notArrived(message)) return { reply: "", needsHuman: true, reason: ARRIVED_REASON, intent: "casual", summary: "The fan did not get what was promised.", model: "rule" };
   if (!followUp && !profile.botAnswer && isBotQuestion(message)) return { reply: "", needsHuman: true, reason: BOT_REASON, intent: "casual", summary: "The fan asks if this is a bot.", model: "rule" };
   // the owner's own Venice key if they added one; else the free demo model (Try Jazz only: made-up messages, never real fan chats)
   const client = own ?? (demo ? veniceClient(demo.key, demo.model, { baseUrl: demo.url, jsonObject: true }) : null);
@@ -326,6 +333,18 @@ const answers = (account: Account | undefined, fan: Fan | undefined) => !!accoun
 
 /** How replies go out in this chat: its own choice, else the account's. */
 const replyMode = (account: Account, fan: Fan | undefined) => fan?.ai_mode ?? account.send_mode;
+
+/** For the open chat: Jazz is on it and a reply is on its way to being written. */
+export const jazzIsWriting = async (account: Account, fan: Fan) => answers(account, fan) && (await store.replyComing(account.account_id, fan.fan_id, Date.now() - JOB_LIMIT_MS));
+
+async function writeReply(accountId: string, fanId: string): Promise<void> {
+  await store.setWriting(accountId, fanId, Date.now());
+  try {
+    await processReplyJob(accountId, fanId);
+  } finally {
+    await store.setWriting(accountId, fanId, null);
+  }
+}
 
 async function processReplyJob(accountId: string, fanId: string): Promise<void> {
   const account = await getAccount(accountId);
@@ -365,12 +384,18 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     await setFanMode(accountId, fanId, "human", FACT_REASON); // no model call: a person answers this
     return;
   }
+  if (notArrived(last.text)) {
+    await setFanMode(accountId, fanId, "human", ARRIVED_REASON); // no model call: it can only guess that it was sent
+    return;
+  }
   if (!profile.botAnswer && isBotQuestion(last.text)) {
     await setFanMode(accountId, fanId, "human", BOT_REASON); // no model call: a person answers this
     return;
   }
   const known = factsBlock(await factsOf(accountId, fanId)); // what is noted about this fan (Insights)
-  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known, profile.fallback, profile.closest, client);
+  // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
+  const set = askedProduct(profile.products, last.text, history.filter((m) => m.direction === "out").at(-1) ?? null);
+  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : ""), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
   await rescore(accountId, fanId);
@@ -391,14 +416,20 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     return;
   }
 
-  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+  const paid = set ? await boughtMedia(accountId, fanId) : null;
+  const hold = set?.media.some((m) => paid!.has(m.id))
+    ? `The fan already paid for something in "${set.name}". Check before you send it again.`
+    : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : null;
+  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices, hold, set);
 }
 
+/** A set goes out locked with this reply: the text must fit it. */
+const attachNudge = (p: { name: string; price: number }) => `\n\nThe set "${p.name}" ($${p.price}) goes out LOCKED together with this reply; the fan pays to open it. Write ONE short teasing line of hers that hands it over (like "here you go babe"). Do not ask if he wants it, do not explain how paying works, write no brackets. Set needs_human = false.`;
+
 /** Jazz's finished reply: a draft for a person, or queued when this chat is on auto-send and nothing speaks against it. */
-async function draftOrQueue(account: Account, fan: Fan, text: string, settings: Settings, prices: number[]): Promise<void> {
+async function draftOrQueue(account: Account, fan: Fan, text: string, settings: Settings, prices: number[], hold: string | null = null, set: ItemData["product"] | null = null): Promise<void> {
   const { account_id: accountId, fan_id: fanId } = fan;
   // Safety net: in auto mode, anything suspicious waits for a person instead of being sent.
-  let hold: string | null = null;
   if (priceNotOnMenu(text, [...settings.menu, ...prices.map((price) => ({ item: "product", price }))])) hold = "Mentions a price that is not on the menu. Review before sending.";
   else if (text.length > MAX_MESSAGE_CHARS) hold = "Reply is too long for one message. Shorten it before sending.";
 
@@ -408,7 +439,7 @@ async function draftOrQueue(account: Account, fan: Fan, text: string, settings: 
   const delayMs = auto ? randomWaitMs(settings.autoLimits) : 0; // never an instant reply: a random wait inside the account's limits
   // Shadow mode: a draft in a draft-mode account remembers whether auto-send would have let it go, so the team can see how far Jazz can be trusted before anyone switches auto on.
   const wouldAuto = autoMode ? undefined : !hold && !(await guardText({ account_id: accountId, fan_id: fanId, text }, account));
-  await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto });
+  await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto, media: set?.media.map((m) => m.id), price: set?.price });
 }
 
 /** Jazz could not write (no key, no credits, Venice down). The fan still waits for an answer, so a person gets the chat, unless one has it already or the switch went off meanwhile. */
@@ -451,13 +482,14 @@ export async function guardAuto(item: OutboxItem, account: Account): Promise<str
 }
 
 /** The content checks alone (also what shadow mode asks of a draft: would auto-send have let it go?). */
-async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"> & { campaign?: OutboxItem["campaign"] }, account: Account): Promise<string | null> {
+async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"> & { campaign?: OutboxItem["campaign"]; price?: number | null }, account: Account): Promise<string | null> {
   const settings = parseSettings(account.settings);
   if ((await store.autoSentSince(item.account_id, Date.now() - DAY_MS, !!item.campaign)) >= settings.autoLimits.perDay) return `Daily auto-send limit reached (${settings.autoLimits.perDay}).`;
   const word = hitsAvoidWord(item.text, await avoidWordsOf(item.account_id));
   if (word) return `Uses a word the creator asked Jazz to avoid: "${word}".`;
   const prices = (await writerContext(item.account_id)).prices;
   if (priceNotOnMenu(item.text, [...settings.menu, ...prices.map((price) => ({ item: "product", price }))])) return "Mentions a price that is not on the menu.";
+  if (!item.campaign && item.price && !prices.includes(item.price)) return "The attached set changed its price or is no longer for sale.";
   if (item.text.length > MAX_MESSAGE_CHARS) return "Too long for one message.";
   if (repeatsEarlier(item.text, await recentMessages(item.account_id, item.fan_id, 30))) return "Repeats something already sent to this fan.";
   return null;
@@ -622,7 +654,7 @@ export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
   await step("replies", async () => {
     await Promise.all(
       (await within(limitMs, store.dueReplyJobs())).map((j) =>
-        within(limitMs, processReplyJob(j.account_id, j.fan_id)).catch((err) => within(limitMs, replyFailed(j.account_id, j.fan_id, err)).catch((e) => console.error("[worker] reply failed:", e))),
+        within(limitMs, writeReply(j.account_id, j.fan_id)).catch((err) => within(limitMs, replyFailed(j.account_id, j.fan_id, err)).catch((e) => console.error("[worker] reply failed:", e))),
       ),
     );
   });
@@ -683,14 +715,15 @@ export function startAssistant({ loop }: { loop: boolean }): void {
     await createItem(accountId, "update", true, { content, startsAt: now, endsAt: now + 2 * 24 * 60 * 60 * 1000, auto: true }).catch(() => {}); // over the limit of 7: the creator's own updates win
   });
   if (loop) {
+    // Each loop waits for its own last round (`step`): with the database far away a round takes longer than a second, and rounds piling up made Jazz's replies wait almost a minute for a connection.
     setInterval(() => void runWorkerTick().catch((err) => console.error("[worker]", err)), 1000);
-    setInterval(() => void runSyncSteps().catch((err) => console.error("[sync]", err)), 1000); // each running import is held by one worker at a time (a lease), so this never doubles up
-    setInterval(() => void runRosterSteps().catch((err) => console.error("[roster]", err)), 1000); // the pace between requests is a lease, so this never reads faster than ROSTER_PACE_MS
-    setInterval(() => void runPaymentSteps().catch((err) => console.error("[payments]", err)), 1000);
-    setInterval(() => void runSpendFill().catch((err) => console.error("[spend]", err)), 20000);
-    setInterval(() => void runListSyncs().catch((err) => console.error("[lists]", err)), 3000); // copies fan lists from OnlyFans a few pages at a time
-    setInterval(() => void runInboxPolls().catch((err) => console.error("[poll]", err)), 1000); // an account is looked at once a minute (or right after a webhook about pictures)
-    setInterval(() => void runAutoFacts().catch((err) => console.error("[facts]", err)), 60_000); // apart from the tick: an AI read takes seconds and must not hold up the sends
+    setInterval(() => void step("sync", () => runSyncSteps()).catch((err) => console.error("[sync]", err)), 1000); // each running import is held by one worker at a time (a lease), so this never doubles up
+    setInterval(() => void step("roster", () => runRosterSteps()).catch((err) => console.error("[roster]", err)), 1000); // the pace between requests is a lease, so this never reads faster than ROSTER_PACE_MS
+    setInterval(() => void step("payments", () => runPaymentSteps()).catch((err) => console.error("[payments]", err)), 1000);
+    setInterval(() => void step("spend", () => runSpendFill()).catch((err) => console.error("[spend]", err)), 20000);
+    setInterval(() => void step("lists", () => runListSyncs()).catch((err) => console.error("[lists]", err)), 3000); // copies fan lists from OnlyFans a few pages at a time
+    setInterval(() => void step("poll", () => runInboxPolls()).catch((err) => console.error("[poll]", err)), 1000); // an account is looked at once a minute (or right after a webhook about pictures)
+    setInterval(() => void step("facts", () => runAutoFacts()).catch((err) => console.error("[facts]", err)), 60_000); // apart from the tick: an AI read takes seconds and must not hold up the sends
   }
 }
 

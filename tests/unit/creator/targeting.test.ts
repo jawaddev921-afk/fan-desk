@@ -15,7 +15,7 @@ const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");
 const inbox = await import("../../../src/features/inbox/queries.ts");
 const creator = await import("../../../src/features/creator/service.ts");
-const { buildWriterContext, closestAnswer, fanTurnsSince, polishReply } = await import("../../../src/features/creator/schema.ts");
+const { askedProduct, buildWriterContext, closestAnswer, fakesPpv, fanTurnsSince, polishReply } = await import("../../../src/features/creator/schema.ts");
 
 after(async () => {
   await fake.stop();
@@ -143,6 +143,7 @@ test("a reply longer than twice her usual text is cut to whole sentences; a shor
   const long = "Oh wow, that sounds exciting! Do you have any dates coming up? I love checking out events. Let me know if you have any recommendations!";
   assert.equal(polishReply(long, { lowercase: false, maxWords: 12 }), "Oh wow, that sounds exciting! Do you have any dates coming up?");
   assert.equal(polishReply("heyy you", { lowercase: false, maxWords: 12 }), "heyy you");
+  assert.equal(polishReply("i have a stories set for $9.99 babe. it has five photos and three videos in it", { lowercase: false, maxWords: 10 }), "i have a stories set for $9.99 babe."); // a price is never cut at its point
   assert.equal(polishReply("one very long sentence without any stop that keeps going well past the limit we set", { lowercase: false, maxWords: 5 }).split(" ").length > 5, true); // never an empty reply: the first sentence stays
 });
 
@@ -164,10 +165,25 @@ test("her facts come before the long blocks, the ones a question asks for go fir
   assert.ok(text("where are you from?").split("About her")[1]!.split("\n")[1]!.includes("Toronto"));
 });
 
+test("which set the fan asks for: by its name, or a yes right after she named it", () => {
+  const p = (name: string, price = 10, media = [{}]) => ({ name, price, media });
+  const all = [p("Stories set"), p("Boobs set"), p("Stories + Boobs bundle"), p("Threesome set"), p("Free set", 0), p("Empty set", 5, [])];
+  const got = (fan: string, her: string | null = null, price: number | null = null) => askedProduct(all, fan, her ? { text: her, price } : null)?.name ?? null;
+  assert.equal(got("can you send me your story set"), "Stories set");
+  assert.equal(got("yes can you send your threesome set"), "Threesome set");
+  assert.equal(got("send stories and boobs"), "Stories + Boobs bundle");
+  assert.equal(got("yes please", "the Threesome set is $24.99, want it?"), "Threesome set");
+  assert.equal(got("yes please", "here is the Threesome set", 24.99), null); // she already sent it
+  for (const no of ["hi", "i love your boobs", "the stories set is too expensive", "i don't want the boobs set", "can you send your ass set", "send the empty set", "send me the free set"]) assert.equal(got(no, "the Threesome set is $24.99"), null, no);
+});
+
 test("notes added to her earlier texts for the writer are removed if the model copies them into the reply", () => {
   const o = { lowercase: false };
   assert.equal(polishReply("Hmm, that's tough. What about you? \u2764\uFE0F (a bump message)", o), "Hmm, that's tough. What about you? \u2764\uFE0F");
   assert.equal(polishReply("want it babe? (a bump message, locked PPV $15 with 1 media) 😘", o), "want it babe? 😘");
+  const fake = "sure babe 😘\n[locked PPV $9.99 with 8 media]\nlet me know"; // it went out like this on 2026-12-24
+  assert.equal(polishReply(fake, o), "sure babe 😘\nlet me know");
+  assert.deepEqual([fakesPpv(fake), fakesPpv("it is locked babe, $9.99 [wink]")], [true, false]);
   assert.equal(polishReply("I love tacos (and margaritas)", o), "I love tacos (and margaritas)"); // an ordinary bracket stays
 });
 

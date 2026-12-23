@@ -67,6 +67,8 @@ test("isOurMessage matches by OnlyFans id, or by the same text sent just now", a
   await q.markSent(id, "of-77");
   assert.equal(await q.isOurMessage(A, "30", "of-77", "different"), true);
   assert.equal(await q.isOurMessage(A, "30", "other", "different"), false);
+  await q.createOutboxItem(A, "30", "sure babe\nwant it?", "assistant", "queued");
+  assert.equal(await q.isOurMessage(A, "30", "of-78", "sure babe\n\nwant it?"), true); // OnlyFans doubles the line breaks: still ours, not a person
 });
 
 test("the claim query really is one statement that deletes what it returns", async () => {

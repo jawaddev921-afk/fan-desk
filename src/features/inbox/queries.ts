@@ -314,6 +314,10 @@ export const accountsWithUnreadChats = (idleMs: number, now = Date.now()) =>
     [now - idleMs],
   );
 
+/** The media ids this fan has already paid for in his chat. */
+export const boughtMedia = async (accountId: string, fanId: string) =>
+  new Set((await db.all<{ id: string }>("SELECT DISTINCT e->>'id' AS id FROM messages m, jsonb_array_elements(CASE WHEN jsonb_typeof(m.media) = 'array' THEN m.media ELSE '[]'::jsonb END) e WHERE m.account_id = ? AND m.fan_id = ? AND m.direction = 'out' AND m.price > 0 AND m.opened", [accountId, fanId])).map((r) => r.id));
+
 /** Messages the creator side sent with a priced (locked) attachment, newest first, the same text and price counted once. */
 export async function recentPpvs(accountId: string, limit = 100): Promise<{ text: string; price: number; media: StoredMedia[]; sentAt: number }[]> {
   const rows = await db.all<{ text: string; media: StoredMedia[]; created_at: number }>(

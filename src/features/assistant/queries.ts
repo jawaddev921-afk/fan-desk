@@ -123,13 +123,13 @@ export const usageByModel = (accountId: string, since: number) =>
     [accountId, since],
   );
 
-/** True if a message sent from the account is one of ours (same OnlyFans id, or same text just now). */
+/** True if a message sent from the account is one of ours (same OnlyFans id, or same text just now; OnlyFans gives line breaks back doubled, so spaces do not count). */
 export async function isOurMessage(accountId: string, fanId: string, msgId: string | null, text: string): Promise<boolean> {
   const row = await db.one(
     `SELECT 1 FROM outbox WHERE account_id = ? AND fan_id = ?
        AND ((of_message_id IS NOT NULL AND of_message_id = ?)
-         OR (status IN ('queued','sending','sent','unknown') AND text = ? AND updated_at > ?))`,
-    [accountId, fanId, msgId, text, Date.now() - 10 * 60 * 1000],
+         OR (status IN ('queued','sending','sent','unknown') AND regexp_replace(text, '\\s+', ' ', 'g') = ? AND updated_at > ?))`,
+    [accountId, fanId, msgId, text.replace(/\s+/g, " "), Date.now() - 10 * 60 * 1000],
   );
   return !!row;
 }
@@ -150,6 +150,12 @@ export const dueReplyJobs = () =>
      RETURNING j.account_id, j.fan_id`,
     [Date.now()],
   );
+
+/** Jazz starts (a time) or stops (null) writing in this chat. */
+export const setWriting = (accountId: string, fanId: string, at: number | null) => db.run("UPDATE fans SET jazz_started_at = ? WHERE account_id = ? AND fan_id = ?", [at, accountId, fanId]);
+/** A reply is waiting to be written, or being written since `since` at the earliest (older = the worker died on it). */
+export const replyComing = async (accountId: string, fanId: string, since: number) =>
+  !!(await db.one("SELECT 1 AS x FROM reply_jobs WHERE account_id = ? AND fan_id = ? UNION ALL SELECT 1 FROM fans WHERE account_id = ? AND fan_id = ? AND jazz_started_at > ? LIMIT 1", [accountId, fanId, accountId, fanId, since]));
 
 /** Claims up to 10 sends that are due: they become 'sending' in the same statement, so two overlapping workers never send the same one. */
 export const claimQueued = () =>

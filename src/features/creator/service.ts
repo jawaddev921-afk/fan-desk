@@ -341,7 +341,7 @@ export async function avoidWordsOf(accountId: string): Promise<string[]> {
   return (Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean);
 }
 
-export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
+export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; products: ItemData["product"][]; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
   const [typical, row, updates, products, samples, scripts] = await Promise.all([herTypicalWords(accountId), q.bioRowOf(accountId), itemsOf(accountId, "update"), itemsOf(accountId, "product"), itemsOf(accountId, "sample"), itemsOf(accountId, "script")]);
   const now = Date.now();
   const live = products.filter((p) => p.live);
@@ -359,6 +359,7 @@ export async function writerContext(accountId: string, focus?: string, limits?: 
       ...(config.aiProvider === "ollama" ? { maxExamples: 3, maxChars: 3200 } : {}),
       ...limits, // the free demo model has a small per-minute token allowance: a shorter profile
     }),
+    products: live.map((p) => p.data),
     prices: live.map((p) => p.data.price),
     lowercase: row.bio.capitalization === "Lowercase",
     emojis: bioEmojis(row.bio),

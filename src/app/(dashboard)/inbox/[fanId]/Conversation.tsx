@@ -61,18 +61,24 @@ export function Conversation({ fanId }: { fanId: string }) {
   useEffect(() => {
     setDetail(null);
     load().catch(() => {});
-    const t = setInterval(() => {
-      if (!document.hidden) load().catch(() => {});
-    }, 6000);
-    return () => clearInterval(t);
   }, [load]);
 
+  const writing = !!detail?.jazzWriting;
+  const active = writing || !!detail?.outbox.some((o) => o.status === "queued" || o.status === "sending");
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!document.hidden) load().catch(() => {});
+    }, active ? 2000 : 4000); // a reply on its way shows as soon as it is there
+    return () => clearInterval(t);
+  }, [load, active]);
+
   const pending = detail?.outbox.filter((o) => ["draft", "unknown", "failed"].includes(o.status)) ?? [];
+  const leaving = detail?.outbox.filter((o) => o.source === "assistant" && (o.status === "queued" || o.status === "sending")) ?? []; // written, waiting its few seconds before it goes out
   const lastId = detail?.messages.at(-1)?.id;
   useEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight; // newest at the bottom, only when something new arrived
-  }, [lastId, pending.length, fanId]);
+  }, [lastId, pending.length, leaving.length, writing, fanId]);
 
   // After any change: show it here, update the list, and refresh the waiting count in the top bar.
   async function afterChange() {
@@ -168,6 +174,8 @@ export function Conversation({ fanId }: { fanId: string }) {
           </div>
           );
         })}
+        {leaving.map((o) => <div key={o.id} className="msg out leaving" role="status">{o.text}<span className="msg-foot"><span>{AI_NAME} is about to send this</span></span></div>)}
+        {writing && !leaving.length && <div className="msg out leaving" role="status"><span className="sim-typing" aria-hidden="true"><i /><i /><i /></span><span className="msg-foot"><span>{AI_NAME} is writing…</span></span></div>}
         {pending.map((o) => (
           <DraftCard
             key={o.id}
