@@ -86,6 +86,21 @@ test("the import's reads start further apart than a person's reads, at a random 
   assert.ok(arrivals[2]!.at - arrivals[0]!.at >= 130, `three import reads arrived within ${arrivals[2]!.at - arrivals[0]!.at} ms`); // two gaps of 70 to 130 ms
 });
 
+test("a person's read does not wait behind the import's line", async () => {
+  process.env.OFMAPI_IMPORT_GAP_MS = "400";
+  try {
+    const background = createOfmApi("k-lanes", { blocked: async () => null, counted: async () => {}, warned: async () => {} });
+    const line = [1, 2, 3].map(() => background.fansList("acct_1", undefined, 5)); // five pages each: about 2 s apart
+    await new Promise((r) => setTimeout(r, 50));
+    const t = Date.now();
+    await createOfmApi("k-lanes").conversation("acct_1", "1");
+    assert.ok(Date.now() - t < 1000, `waited ${Date.now() - t} ms`);
+    await Promise.all(line);
+  } finally {
+    process.env.OFMAPI_IMPORT_GAP_MS = "100";
+  }
+});
+
 test("a paused account is not called at all, and a request for several pages counts as that many calls", async () => {
   const stopped = hooksOf({ until: Date.now() + 60_000, reason: "Paused by you." });
   arrivals.length = 0;

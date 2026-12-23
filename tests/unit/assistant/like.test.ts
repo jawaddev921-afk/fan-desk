@@ -8,8 +8,10 @@ const pg = await startTestDb();
 const sends: { fan: string; text: string }[] = [];
 const asked: string[][] = [];
 let refuse = false;
+let silent = false;
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
+  if (url.pathname.endsWith("/chat/completions") && silent) return true; // the model never answers
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (!send && req.method !== "PATCH") return false;
@@ -201,6 +203,25 @@ test("replies cannot be switched on with nothing to write with; when the writer 
   const fan = await db.one<{ mode: string; handoff_reason: string }>("SELECT mode, handoff_reason FROM fans WHERE account_id = ? AND fan_id = '777'", [A]);
   assert.equal(fan!.mode, "human");
   assert.match(fan!.handoff_reason, /could not write a reply: Venice HTTP 402/);
+});
+
+test("a reply that never comes back does not stop the sends, and its chat goes to a person after the time limit", async () => {
+  await db.run("UPDATE fans SET mode = 'assistant', handoff_reason = NULL WHERE account_id = ? AND fan_id = '777'", [A]);
+  await db.run("INSERT INTO reply_jobs (account_id, fan_id, run_at) VALUES (?, '777', 0) ON CONFLICT (account_id, fan_id) DO UPDATE SET run_at = 0", [A]);
+  silent = true;
+  try {
+    const stuck = runWorkerTick(1500);
+    await new Promise((r) => setTimeout(r, 300));
+    await db.run("INSERT INTO outbox (id, account_id, fan_id, text, source, status, approved_by, created_at, updated_at, next_attempt_at) VALUES ('ok1', ?, '904', 'approved one', 'human', 'queued', ?, 1, 1, 0)", [A, user.id]);
+    await runWorkerTick(1500); // the next round, while the first still waits
+    assert.equal((await db.one<{ status: string }>("SELECT status FROM outbox WHERE id = 'ok1'"))!.status, "sent");
+    await stuck;
+  } finally {
+    silent = false;
+  }
+  const fan = await db.one<{ mode: string; handoff_reason: string }>("SELECT mode, handoff_reason FROM fans WHERE account_id = ? AND fan_id = '777'", [A]);
+  assert.equal(fan!.mode, "human");
+  assert.match(fan!.handoff_reason, /could not write a reply: took longer than/);
 });
 
 test("a restricted topic: one warning as a draft, then a person; the grave ones and other creators never wait for a warning", async () => {

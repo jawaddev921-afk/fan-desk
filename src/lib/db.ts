@@ -30,7 +30,12 @@ const over = (q: () => Promise<Queryable>): Db => ({
   run: async (sql, params = []) => (await (await q()).query(toPg(sql), params)).rowCount ?? 0,
 });
 
-const pool = () => singleton("pg-pool", () => new pg.Pool({ connectionString: config.databaseUrl, max: config.dbPoolMax }));
+const pool = () => singleton("pg-pool", () => {
+  // Without query_timeout a connection the pooler dropped without a word is waited for forever; after it the query fails and the connection is replaced.
+  const p = new pg.Pool({ connectionString: config.databaseUrl, max: config.dbPoolMax, keepAlive: true, query_timeout: 60_000 });
+  p.on("error", (err) => console.error("[db] idle connection lost:", err.message)); // unhandled, this would end the process
+  return p;
+});
 const state = singleton("db-state", () => ({ ready: null as Promise<void> | null }));
 
 /**

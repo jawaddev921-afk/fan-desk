@@ -338,7 +338,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     return;
   }
 
-  await refreshConversation(account, fanId); // the newest messages first: the AI answers from the whole picture (skipped if the chat was read a moment ago)
+  await within(REFRESH_LIMIT_MS, refreshConversation(account, fanId)).catch((err) => console.error(`[worker] refresh ${accountId}/${fanId}:`, err)); // the newest messages first: the AI answers from the whole picture (skipped if the chat was read a moment ago). Too slow: it answers from what the webhooks brought.
   const history = await recentMessages(accountId, fanId, 30);
   const last = history.at(-1);
   if (!last || last.source !== "fan") return; // someone already answered
@@ -591,32 +591,53 @@ export async function runQuietBumps(now = Date.now()): Promise<number> {
 }
 
 const STUCK_SEND_MS = 5 * 60 * 1000;
-const tickState = () => singleton("assistant-tick", () => ({ running: false }));
+const REFRESH_LIMIT_MS = 30_000;
+const JOB_LIMIT_MS = 3 * 60 * 1000; // a reply takes seconds; past this its database or network answer was lost and would be waited for forever
+const tickState = () => singleton("assistant-tick", () => new Set<string>());
+/** One step of the tick, never twice at the same time in this process. Each step has its own turn, so a slow one does not hold up the others. */
+async function step(name: string, work: () => Promise<void>): Promise<void> {
+  const running = tickState();
+  if (running.has(name)) return;
+  running.add(name);
+  try {
+    await work();
+  } finally {
+    running.delete(name);
+  }
+}
+/** Fails when `work` takes longer than `ms`: one answer that never comes must not stop every later reply and send. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`took longer than ${Math.round(ms / 1000)} s`)), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** One round of work: draft the replies that are due, then send what is queued. Called by the cron endpoint, and every second by the local loop. */
-export async function runWorkerTick(): Promise<void> {
-  const state = tickState();
-  if (state.running) return;
-  state.running = true;
-  try {
+export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
+  await step("replies", async () => {
     await Promise.all(
-      (await store.dueReplyJobs()).map((j) =>
-        processReplyJob(j.account_id, j.fan_id).catch((err) => replyFailed(j.account_id, j.fan_id, err)),
+      (await within(limitMs, store.dueReplyJobs())).map((j) =>
+        within(limitMs, processReplyJob(j.account_id, j.fan_id)).catch((err) => within(limitMs, replyFailed(j.account_id, j.fan_id, err)).catch((e) => console.error("[worker] reply failed:", e))),
       ),
     );
-    await store.markStuckSendsUnknown(STUCK_SEND_MS);
-    for (const item of await store.claimQueued()) {
+  });
+  await step("sends", async () => {
+    await within(limitMs, store.markStuckSendsUnknown(STUCK_SEND_MS));
+    for (const item of await within(limitMs, store.claimQueued())) {
       try {
-        await deliver(item);
+        await within(limitMs, deliver(item)); // too long: it stays 'sending' and becomes 'unknown', never sent twice
       } catch (err) {
         console.error(`[worker] deliver ${item.id}:`, err);
       }
     }
-    await runEscalations().catch((err) => console.error("[worker] escalations:", err));
-    await runQuietBumps().catch((err) => console.error("[worker] bumps:", err));
-  } finally {
-    state.running = false;
-  }
+  });
+  await step("checks", async () => {
+    await within(limitMs, runEscalations()).catch((err) => console.error("[worker] escalations:", err));
+    await within(limitMs, runQuietBumps()).catch((err) => console.error("[worker] bumps:", err));
+  });
 }
 
 /**

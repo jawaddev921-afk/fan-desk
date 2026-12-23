@@ -13,21 +13,24 @@ export type SendResult =
 export const apiMessage = (r: ApiResult): string => String(r.body?.detail ?? r.body?.title ?? r.body?.message ?? r.body?.error ?? `HTTP ${r.status}`).slice(0, 300);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** Per key: when the next read may start, and how many times slower than the base gap reads go now (it doubles when OnlyFans says "too many requests" and eases back while all is well). */
-const slots = () => singleton("ofmapi-slots", () => new Map<string, { next: number; scale: number }>());
-const slotOf = (key: string) => { const m = slots(); const s = m.get(key) ?? { next: 0, scale: 1 }; m.set(key, s); return s; };
+/** Per key: when the next import read may start, when the next live read may (a person or Jazz waits for it, so it never stands in the import's line), and how many times slower than the base gap reads go now (it doubles when OnlyFans says "too many requests" and eases back while all is well). */
+const slots = () => singleton("ofmapi-slots", () => new Map<string, { next: number; live: number; scale: number }>());
+const slotOf = (key: string) => { const m = slots(); const s = m.get(key) ?? { next: 0, live: 0, scale: 1 }; m.set(key, s); return s; };
 const MAX_SCALE = 8;
 /** Waits for this key's next free slot and books the one after it: `gap` (a little random, like a person) for each page the call reads. */
-async function takeSlot(key: string, gap: number, weight: number): Promise<void> {
+async function takeSlot(key: string, gap: number, weight: number, live: boolean): Promise<void> {
   const s = slotOf(key);
-  const at = Math.max(Date.now(), s.next);
-  s.next = at + gap * s.scale * weight * (0.7 + Math.random() * 0.6);
+  const at = Math.max(Date.now(), live ? s.live : s.next);
+  const free = at + gap * s.scale * weight * (0.7 + Math.random() * 0.6);
+  if (live) s.live = free;
+  s.next = Math.max(s.next, free); // the import also keeps its distance from live reads
   if (at > Date.now()) await sleep(at - Date.now());
 }
 /** The provider asked to wait: no read of this key starts before then, reads get twice as slow, and this caller waits too. */
 async function slowDown(key: string, ms: number): Promise<void> {
   const s = slotOf(key);
   s.next = Math.max(s.next, Date.now() + ms);
+  s.live = Math.max(s.live, Date.now() + ms);
   s.scale = Math.min(s.scale * 2, MAX_SCALE);
   await sleep(ms);
 }
@@ -53,7 +56,7 @@ const accountOf = (path: string) => { const m = /^\/accounts\/([^/?]+)/.exec(pat
 export function createOfmApi(key: string, importHooks?: ImportHooks) {
   const baseGap = importHooks ? config.ofmapiImportGapMs : config.ofmapiMinGapMs;
   /**
-   * One call. Reads share the key's slots (all callers of one key in this process, so a long import cannot starve the polls) and start at least `baseGap` apart; a read the provider
+   * One call. Reads share the key's slots (all callers of one key in this process; live reads and the import each have their own line, so a long import cannot starve the polls or a reply) and start at least `baseGap` apart; a read the provider
    * refuses with 429 waits what it asked for (at most 20 s) and tries again, three times. Sends are never delayed or repeated here.
    */
   async function request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<ApiResult> {
@@ -66,7 +69,7 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
       if (block) return { ok: false, status: 503, body: { detail: block.reason, paused: true }, retryAfterMs: Math.max(1_000, block.until - Date.now()) };
     }
     for (let attempt = 0; ; attempt++) {
-      if (paced) await takeSlot(key, baseGap, weight);
+      if (paced) await takeSlot(key, baseGap, weight, !importHooks);
       const res = await fetch(`${config.ofmapiBaseUrl}${path}`, {
         method,
         headers: {
