@@ -3,7 +3,8 @@ import "server-only";
 import { z } from "zod";
 import { config } from "../../lib/config.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
-import { recordEvent, requireAccountAccess, requirePermission } from "../accounts/service.ts";
+import { setSendModes } from "../accounts/queries.ts";
+import { assertMayStartAuto, recordEvent, requireAccountAccess, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl } from "../inbox/schema.ts";
 import { BUMP_TRIGGERS, cleanAdvanced, cleanTargeting, taughtLine } from "./schema.ts";
 import { changeListMembers, followingsOf, previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
@@ -76,16 +77,21 @@ export const copyBioHandler: Handler = async (ctx) => {
 };
 export const flagsHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, ["izzy.setup_settings", "izzy.turn_off"]);
-  const patch = parseBody(z.object({ enabled: z.boolean().optional(), bump: z.boolean().optional(), handleChats: z.boolean().optional() }), await ctx.json());
+  const Mode = z.enum(["draft", "auto"]).optional();
+  const patch = parseBody(z.object({ enabled: z.boolean().optional(), bump: z.boolean().optional(), handleChats: z.boolean().optional(), sendMode: Mode, bumpMode: Mode }), await ctx.json());
   const current = (await bioRowOf(account.account_id)).flags;
   const nextEnabled = patch.enabled ?? current.enabled;
   const nextHandle = patch.handleChats ?? (account.ai_enabled === 1);
   const nextBump = patch.bump ?? current.bump;
+  const sendMode = patch.sendMode ?? account.send_mode, bumpMode = patch.bumpMode ?? account.bump_mode;
   const turningOff = (patch.enabled === false) || (patch.handleChats === false);
-  const settingsChange = (patch.enabled === true && !current.enabled) || (patch.handleChats === true && account.ai_enabled !== 1) || (patch.bump !== undefined && nextBump !== current.bump);
+  const settingsChange = (patch.enabled === true && !current.enabled) || (patch.handleChats === true && account.ai_enabled !== 1) || (patch.bump === true && !current.bump) || sendMode !== account.send_mode || bumpMode !== account.bump_mode;
   if (turningOff) await requirePermission(ctx.user.id, "izzy.turn_off");
   if (settingsChange) await requirePermission(ctx.user.id, "izzy.setup_settings");
   if (!turningOff && !settingsChange) await requirePermission(ctx.user.id, ["izzy.setup_settings", "izzy.turn_off"]);
+  await assertMayStartAuto(ctx.user.id, { on: current.enabled && account.ai_enabled === 1, mode: account.send_mode }, { on: nextEnabled && nextHandle, mode: sendMode });
+  await assertMayStartAuto(ctx.user.id, { on: current.enabled && current.bump, mode: account.bump_mode }, { on: nextEnabled && nextBump, mode: bumpMode });
+  await setSendModes(account.account_id, sendMode, bumpMode);
   // preserve no-op shape
   await updateFlags(account.user_id, account.account_id, { enabled: nextEnabled !== current.enabled ? nextEnabled : undefined, bump: patch.bump, handleChats: patch.handleChats });
   return { ok: true };

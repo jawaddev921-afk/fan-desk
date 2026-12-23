@@ -42,7 +42,8 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   const [panel, setPanel] = useState<null | "filters" | "sort" | "bell">(null); // one panel open at a time
   const showFilters = panel === "filters";
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"all" | "unread" | "super" | "unassigned" | "overdue">("all");
+  const [tab, setTab] = useState<"all" | "unread" | "review" | "super" | "unassigned" | "overdue">("all");
+  const review = tab === "review"; // asked from the server: a draft may be for a fan far below the 500 chats of the list
   const [sort, setSort] = useState<Sort>("recent");
   const [unreadFirst, setUnreadFirst] = useState(false);
   const showSort = panel === "sort";
@@ -80,7 +81,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
     if (!accountId) return;
     let live = true;
     const load = () => {
-      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }) });
+      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }), ...(review && { review: "1" }) });
       if (mineOnly) p.set("assigned", "me");
       else if (assignedFilter === "user" && assignedTo) p.set("assignedTo", assignedTo);
       else if (assignedFilter) p.set("assigned", assignedFilter);
@@ -97,7 +98,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
       clearTimeout(first);
       clearInterval(t);
     };
-  }, [accountId, tier, filters, sort, unreadFirst, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
+  }, [accountId, tier, filters, sort, unreadFirst, review, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
 
   // Counts for manager view (unfiltered by assignment).
   useEffect(() => {
@@ -135,7 +136,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
 
   const unread = (fans ?? []).filter((f) => f.unread).length;
   const shown = (fans ?? [])
-    .filter((f) => (tab === "unread" ? f.unread : tab === "super" ? f.total_spend >= SUPER_FAN_SPEND : tab === "unassigned" ? !f.assigned_user_id : tab === "overdue" ? (f.unread && !!f.last_message_at && f.last_message_at < Date.now() - 30 * 60 * 1000) : true))
+    .filter((f) => (tab === "unread" ? f.unread : review ? f.pending > 0 : tab === "super" ? f.total_spend >= SUPER_FAN_SPEND : tab === "unassigned" ? !f.assigned_user_id : tab === "overdue" ? (f.unread && !!f.last_message_at && f.last_message_at < Date.now() - 30 * 60 * 1000) : true))
     .filter((f) => !(filters.hideRead || filters.hideAnswered) || f.unread) // we only know whether his last message is unanswered: that is both "read" and "answered" here
     .filter((f) => !search.trim() || `${f.name ?? ""} ${f.username ?? ""} ${f.nickname ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
   return (
@@ -197,6 +198,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
             <div className="list-tabs" role="group" aria-label="Chats">
               <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
               <button className={`lpill${tab === "unread" ? " on" : ""}`} aria-pressed={tab === "unread"} title="Chats where his last message has no answer yet" onClick={() => setTab("unread")}>Unread{unread > 0 && <span className="lpill-n">{unread}</span>}</button>
+              {(review || account.counts.pending > 0) && <button className={`lpill${review ? " on" : ""}`} aria-pressed={review} title="Drafts to approve, and sends that went wrong" onClick={() => setTab("review")}>To review{account.counts.pending > 0 && <span className="lpill-n">{account.counts.pending}</span>}</button>}
               <button className={`lpill${tab === "unassigned" ? " on" : ""}`} aria-pressed={tab === "unassigned"} title="Chats with no chatter assigned" onClick={() => setTab("unassigned")}>Unassigned</button>
               <button className={`lpill${tab === "overdue" ? " on" : ""}`} aria-pressed={tab === "overdue"} title="Unread chats waiting more than 30 minutes" onClick={() => setTab("overdue")}>Overdue</button>
               <button className={`lpill${tab === "super" ? " on" : ""}`} aria-pressed={tab === "super"} title={`Fans who spent $${SUPER_FAN_SPEND} or more`} onClick={() => setTab("super")}>Super Fans</button>
@@ -207,7 +209,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
           </div>
           <ImportStatus />
           {account.note && <div className="note">{account.note}</div>}
-          {!account.aiEnabled && <div className="note">{AI_NAME} is off for this account. Turn it on in the {AI_NAME} tab.</div>}
+          {!account.aiEnabled && <div className="note">{AI_NAME} is off for this account. Turn it on in the {AI_NAME} tab, or for one chat with the switch at the top of that chat.</div>}
           <FlashNote />
           <div>
             {fans === null ? (
@@ -224,6 +226,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
                     <>
                       {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
                       {f.mode === "human" && <span className="tag human">with a person</span>}
+                      {f.mode === "assistant" && (f.ai_mode === "auto" ? <span className="tag need">Auto-send</span> : f.ai_on && !account.aiEnabled && <span className="tag ai">{AI_NAME} on</span>)}
                       {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
                       {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
                       {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}

@@ -20,6 +20,9 @@ export const saveTrain = (accountId: string, train: Record<string, string>) => u
 export const saveTargeting = (accountId: string, targeting: unknown) => upsert("targeting", accountId, targeting);
 export const saveAdvanced = (accountId: string, advanced: unknown) => upsert("advanced", accountId, advanced);
 export const saveFlags = (accountId: string, flags: BioRow["flags"]) => upsert("flags", accountId, flags);
+/** Accounts where "Bump fans" is on (and Jazz is not switched off): all of them, or one owner's. */
+export const bumpAccountIds = (ownerId: number | null = null) =>
+  db.all<{ account_id: string }>("SELECT b.account_id FROM creator_bio b JOIN accounts a ON a.account_id = b.account_id WHERE (b.flags->>'enabled')::boolean AND (b.flags->>'bump')::boolean AND (?::int IS NULL OR a.user_id = ?)", [ownerId, ownerId]).then((r) => r.map((x) => x.account_id));
 
 type ItemRow = { id: number; live: number; data: unknown };
 export const itemsOf = (accountId: string, kind: ItemKind) => db.all<ItemRow>("SELECT id, live, data FROM creator_items WHERE account_id = ? AND kind = ? ORDER BY id", [accountId, kind]);
@@ -154,8 +157,3 @@ export async function fansWithoutStatsOf(accountId: string, limit: number, chats
   return [...chats, ...rest].map((r) => r.fan_id);
 }
 
-/** The ids of the fan lists this fan is in. */
-export async function listIdsOf(accountId: string, fanId: string): Promise<number[]> {
-  const rows = await db.all<{ list_id: number }>("SELECT m.list_id FROM creator_list_members m JOIN creator_items i ON i.id = m.list_id WHERE i.account_id = ? AND m.fan_id = ?", [accountId, fanId]);
-  return rows.map((r) => r.list_id);
-}

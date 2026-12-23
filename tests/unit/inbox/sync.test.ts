@@ -203,6 +203,19 @@ test("a dropped connection is tried once more, and a second drop is a clean null
   assert.equal(await inbox.fetchMedia(account, msg.id, "1000-photo"), null); // both tries dropped: "not available", the call does not throw
 });
 
+test("another creator's photo is never served; a fan's is, also when his tip carries a price", async () => {
+  const account = (await accounts.getAccount(ACCT))!;
+  const msg = await mediaOf(1000 * 10 + 1);
+  const add = (text: string) => db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price) VALUES (?, '1000', 'in', 'fan', ?, 1, 20)", [ACCT, text]);
+  await add("[tip] for you");
+  assert.equal((await inbox.fetchMedia(account, msg.id, "1000-photo"))?.status, 200);
+  await add("my new video, unlock it"); // only a creator can ask for money
+  const before = fake.stats.downloads;
+  assert.equal(await inbox.fetchMedia(account, msg.id, "1000-photo"), null);
+  assert.equal(fake.stats.downloads, before); // refused before asking the provider
+  await db.run("DELETE FROM messages WHERE account_id = ? AND fan_id = '1000' AND price = 20", [ACCT]);
+});
+
 test("a chat that asks for many pictures at once never opens more than four connections to the provider", async () => {
   const account = (await accounts.getAccount(ACCT))!;
   const msg = await mediaOf(1000 * 10 + 1);

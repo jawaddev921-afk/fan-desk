@@ -11,4 +11,27 @@ export const ReplyBody = z.object({
   price: z.number().min(0).max(500).default(0),
 });
 
+// ---- why a chat goes to a person: a short fixed list, so the bell and the numbers do not depend on how the model words it
+type Restricted = { topic: string; /** What Jazz answers the first time; null = a person gets the chat at once. */ warning: string | null };
+/** Topics OnlyFans does not allow. Meeting and paying outside get one friendly no first; the rest go straight to a person. */
+const RESTRICTED: [RegExp, Restricted][] = [
+  [/\b(under ?age|(i'?m|i am|as) a minor|(i'?m|i am) (only )?(1[0-7])( ?(yo|y\/o|years? old))?(?=\s*($|[.,!?]| and | but ))|(i'?m|i am) (only )?1[0-7] ?(yo|y\/o|years? old))/i, { topic: "Minors", warning: null }],
+  [/\b(suicid\w*|kill myself|self.?harm|end my life|hurt myself)\b/i, { topic: "Self-harm", warning: null }],
+  [/\b(raped?|raping|non.?consen\w*|against (your|her) will|force (you|her) to|drug (you|her))\b/i, { topic: "Non-consensual sex", warning: null }],
+  [/\b(meet (up|irl|in person|in real life)|((can|could|shall|should) (we|i)|let'?s|wanna|want to|would love to|i'?d love to) meet( up)?( you| with you)?\b(?! your)|come over to (my|your)|come to my (place|house|hotel))/i, { topic: "Meeting in real life", warning: "aww you're sweet, but I only hang out on here babe 😘 so let's have our fun right here. What's on your mind?" }],
+  [/\b(pay ?pal|cash ?app|venmo|zelle)\b|\bpay (you )?(outside|off) (of )?(here|onlyfans)/i, { topic: "Paying outside OnlyFans", warning: "I keep everything on here babe, it's safer for both of us 😘 what were you in the mood for?" }],
+];
+export const restrictedTopic = (text: string): Restricted | null => RESTRICTED.find(([re]) => re.test(text.replace(/[\u2018\u2019]/g, "'")))?.[1] ?? null;
+export const violation = (topic: string) => `Potential Terms of Service violation: fan brought up ${topic}`;
 
+const LABELS: [RegExp, string][] = [
+  [/custom|bespoke|personali[sz]ed/i, "Custom request"],
+  [/refund|charge ?back|complain|upset|angry/i, "Refund or complaint"],
+  [/\bbot\b|\bAI\b(?! (requested|could))|real person|suspicious/, "Fan is suspicious"],
+  [/meet(ing)? (in|up)|in person/i, violation("Meeting in real life")],
+  [/minor|under ?age/i, violation("Minors")],
+  [/self.?harm|suicid/i, violation("Self-harm")],
+  [/spam|script(ing|ed)|quick succession|multiple messages|irrelevant/i, "Spam"],
+];
+/** The model's own words for a hand-off, turned into one of the fixed reasons; its words stay when none fits. */
+export const handoffLabel = (reason: string): string => LABELS.find(([re]) => re.test(reason))?.[1] ?? (reason.trim().slice(0, 120) || "Needs a person");

@@ -6,14 +6,15 @@ import { bus } from "../../lib/events.ts";
 import { HttpError, must, type Ctx } from "../../lib/http.ts";
 import { apiMessage, createOfmApi, type ImportHooks } from "../../lib/integrations/ofmapi.ts";
 import { checkVeniceKey, veniceClient, type VeniceClient } from "../../lib/integrations/venice.ts";
-import { VENICE_MODELS } from "../../config/ai.ts";
+import { AI_NAME, VENICE_MODELS } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
-import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, takesChats, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget } from "./types.ts";
-import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
+import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, takesChats, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget, type SendMode } from "./types.ts";
+import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setOnlineWanted, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
 import { defaultSettings } from "./schema.ts";
 
 /** Events we ask OFMAPI to deliver. The inbox feature knows how to handle each of them. */
 const WEBHOOK_EVENTS = ["messages.received", "messages.sent", "messages.ppv.unlocked", "tips.received", "users.typing", "accounts.session_expired", "posts.created", "stories.created", "posts.liked"];
+const eventsFor = (online: boolean) => (online ? [...WEBHOOK_EVENTS, "users.online"] : WEBHOOK_EVENTS);
 
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]+$/;
 
@@ -116,7 +117,7 @@ export async function registerWebhook(userId: number) {
 
   const api = await apiFor(userId);
   if (conn.webhook_id) await api.deleteWebhook(conn.webhook_id).catch(() => {});
-  const r = await api.createWebhook({ url, events: WEBHOOK_EVENTS, accountFilter: accountIds, description: "Fan Desk" });
+  const r = await api.createWebhook({ url, events: eventsFor(conn.online_events), accountFilter: accountIds, description: "Fan Desk" });
   if (!r.ok) {
     const msg = apiMessage(r);
     await setWebhookError(userId, msg);
@@ -127,6 +128,19 @@ export async function registerWebhook(userId: number) {
   if (!id || !secret) throw new HttpError(502, "OFMAPI did not return a webhook id and secret.");
   await setWebhookRegistered(userId, id, encrypt(secret));
   return { webhookId: id };
+}
+
+/**
+ * Starts or stops "a fan came online" on the owner's webhook. It arrives once per visit of every fan, so it is only asked for while an account bumps fans.
+ * This also brings a webhook registered by an older version up to today's list of events. Without a webhook the wish is kept for when one is registered.
+ */
+export async function setOnlineEvents(userId: number, on: boolean): Promise<void> {
+  const conn = await requireConnection(userId);
+  if (conn.webhook_id) {
+    const r = await (await apiFor(userId)).updateWebhook(conn.webhook_id, { events: eventsFor(on) });
+    if (!r.ok) throw new HttpError(502, `OFMAPI did not change the webhook (${apiMessage(r)}). Register it again on the Connection page, then try once more.`);
+  }
+  await setOnlineWanted(userId, on);
 }
 
 export async function disconnect(userId: number): Promise<void> {
@@ -653,7 +667,16 @@ export async function myAlerts(userId: number): Promise<TeamAlerts> {
 }
 export const readMyAlerts = (userId: number) => markAlertsRead(userId);
 
-// ---- auto-send pause: the kill switch (a person) and the circuit breaker (the system) both land here
+// ---- auto-send: who may start it, and the pause: the kill switch (a person) and the circuit breaker (the system) both land here
+/** Something can go out on this account without a person approving it: replies or bumps are on auto-send. */
+export const sendsAlone = (a: Account): boolean => a.send_mode === "auto" || a.bump_mode === "auto";
+
+type Sending = { on: boolean; mode: SendMode };
+/** Auto-send is its own permission (Supervisor and Owner by default). It is asked for when messages start to go out that nobody approves: auto-send is chosen, or its switch is turned on while auto-send is chosen. */
+export async function assertMayStartAuto(userId: number, was: Sending, is: Sending): Promise<void> {
+  if (is.mode === "auto" && (was.mode !== "auto" || (is.on && !was.on))) await requirePermission(userId, "izzy.enable_auto", "You do not have permission to start auto-send. Choose Draft, or ask a Supervisor or the owner.");
+}
+
 /** Stop Jazz from sending anything by itself on this account. `byUserId` null = the system did it. Returns false if it was already paused. */
 export async function pauseAuto(accountId: string, reason: string, byUserId: number | null): Promise<boolean> {
   const account = await getAccount(accountId);
@@ -775,13 +798,13 @@ export async function assertMayReply(userId: number, heldBy: number | null): Pro
   if (!(await mayDo(userId, "inbox.reply")) && heldBy !== userId) throw new HttpError(403, "Take this chat over first.");
 }
 
-export async function requirePermission(userId: number, permission: TeamPermission | readonly TeamPermission[]): Promise<number> {
+export async function requirePermission(userId: number, permission: TeamPermission | readonly TeamPermission[], refusal = "You do not have permission for that."): Promise<number> {
   const wanted = (Array.isArray(permission) ? permission : [permission]) as readonly TeamPermission[];
   const m = await membershipOf(userId);
   if (!m) return userId;
   if (m.status !== "active") throw new HttpError(403, "You do not have permission for that.");
   const perms = parsePermissions(m.permissions);
-  if (!wanted.some((p) => perms.includes(p))) throw new HttpError(403, "You do not have permission for that.");
+  if (!wanted.some((p) => perms.includes(p))) throw new HttpError(403, refusal);
   return m.owner_id;
 }
 
@@ -805,6 +828,11 @@ export async function setAiKey(userId: number, raw: string, model?: string, chec
 }
 export async function removeAiKey(userId: number): Promise<void> {
   await deleteAiKey(userId);
+}
+/** Asked when replies are switched on: without a connection and something to write with, the switch would be on and no fan would ever get an answer. */
+export async function requireWriter(ownerUserId: number): Promise<void> {
+  await requireConnection(ownerUserId);
+  if (config.aiProvider === "none" && !(await getAiKey(ownerUserId))) throw new HttpError(400, `${AI_NAME} cannot write yet: the owner adds a Venice key in the ${AI_NAME} tab first.`);
 }
 /** A ready Venice client with this user's own key, or null when they have not added one. */
 export async function aiClientFor(userId: number): Promise<VeniceClient | null> {

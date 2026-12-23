@@ -151,6 +151,8 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
     /** `{ url, events, accountFilter, description }` -> `{ id, secret }` (the secret is shown only once). */
     createWebhook: (payload: unknown) => request("POST", "/webhooks", payload),
     deleteWebhook: (id: string) => request("DELETE", `/webhooks/${enc(id)}`),
+    /** Changes a webhook in place (`events` replaces the whole list). Its signing secret stays: OFMAPI changes that only through a separate rotate call. */
+    updateWebhook: (id: string, payload: { events: string[] }) => request("PATCH", `/webhooks/${enc(id)}`, payload),
 
     /**
      * POST /accounts/{account}/conversations/{fan}/messages. The Idempotency-Key is the outbox id and is reused on every retry.

@@ -241,11 +241,17 @@ test("the bell lists paid PPVs, tips, new subscribers and chats a person took ov
   await q.addMessage(N, "n1", "out", "human", "unlock me", { ofId: "b1", createdAt: now - 500, price: 25, opened: true });
   await q.addMessage(N, "n1", "out", "human", "not bought", { ofId: "b2", createdAt: now - 400, price: 40, opened: false });
   await q.addMessage(N, "n1", "in", "fan", "[tip] thanks babe $10", { ofId: "b3", createdAt: now - 300 });
-  await q.setFanMode(N, "n1", "human", "Targeting: time waster");
-  await db.run("UPDATE fans SET last_message_at = ? WHERE account_id = ? AND fan_id = 'n1'", [now - 100, N]);
+  await q.upsertFan(N, "n2", { name: "Ivy" }); // another creator: she sent a priced message
+  await q.addMessage(N, "n2", "in", "fan", "my new video", { ofId: "b4", createdAt: now - 900, price: 15 });
+  const owner = (await db.one<{ id: number }>("INSERT INTO users (email, pw_hash, created_at) VALUES ('bell@t.test', 'x', 1) RETURNING id"))!.id;
+  const log = (fan: string, action: string, detail: string, at: number) => db.run("INSERT INTO team_activity (owner_id, action, detail, created_at, account_id, fan_id) VALUES (?, ?, ?, ?, ?, ?)", [owner, action, detail, at, N, fan]);
+  await log("n1", "fan.warned", "Mike: Fan brought up Meeting in real life", now - 200);
+  await log("n1", "fan.escalated", "Mike: Targeting: time waster (25 messages since the last purchase, limit 25)", now - 100);
+  await log("n1", "jazz.off", "turned Jazz off for Mike", now - 50);
+  await log("n2", "fan.escalated", "Ivy: Fan is spamming", now - 10);
   const list = await notificationsOf(N);
-  assert.deepEqual(list.map((x) => x.kind), ["escalation", "tip", "sale", "subscriber"]);
-  assert.deepEqual([list[0].line, list[1].title, list[2].title], ["Targeting: time waster", "$10 Tip", "$25 Sale"]); // the unbought $40 PPV is not a sale
+  assert.deepEqual(list.map((x) => x.kind), ["escalation", "escalation", "escalation", "tip", "sale", "subscriber"]);
+  assert.deepEqual([list[0].title, list[1].title, list[1].line, list[2].title, list[2].line, list[3].title, list[4].title], ["Someone turned Jazz off for Mike", "Jazz escalated the chat with Mike", "Fan is a time-waster", "Jazz warned Mike off a restricted topic - warning 1 of 1", "Fan brought up Meeting in real life", "$10 Tip", "$25 Sale"]); // the unbought $40 PPV is not a sale
 });
 
 test("nextUnreadChat: the chat with the fewest stored messages first; a read one and a recent failure are left out", async () => {

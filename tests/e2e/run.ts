@@ -142,6 +142,60 @@ try {
   check("webhook registered at OFMAPI with our URL, events and accounts", rw.status === 200 && created?.url === `https://desk.example.test/api/webhooks/ofmapi/${token}` && created.events.includes("messages.received") && created.accountFilter[0] === A1, JSON.stringify(created));
   check("webhook shown as registered", (await u1.call("GET", "/api/me")).json.connection.webhook.registered === true);
 
+  // ---- "Bump fans" on the Creator tab: on = a fan who comes online gets the bump by himself (auto-send), off = nothing
+  const flags = `/api/accounts/${A1}/creator/flags`;
+  const online = (fan: number, id: string) => signedWebhook(token, HOOK_SECRET, { event: "users.online", account_id: A1, payload: { fan: { id: fan, username: `fan${fan}`, name: `Fan ${fan}` } } }, id);
+  const item = await u1.call("POST", `/api/accounts/${A1}/creator/items`, { kind: "bump", live: true, data: { message: "hey {name}, you are up late", price: 0, trigger: "Online", media: [], onlyLists: [], neverLists: [] } });
+  const bumpOn = await u1.call("PUT", flags, { bump: true, bumpMode: "auto" });
+  check("Bump fans on: OFMAPI is asked for 'came online'", item.status === 200 && bumpOn.status === 200 && webhookCalls.at(-1)?.method === "PATCH" && webhookCalls.at(-1)?.body.events.includes("users.online"), item.text + bumpOn.text.slice(0, 200));
+  for (const id of ["8881", "8882"]) await q("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, ?, ?, ?)", A1, id, `fan${id}`, `Fan ${id}`); // subscribers from the fan list who never wrote
+  await online(8883, "on-0"); // not on the fan list: we do not know if he is subscribed
+  await online(8881, "on-1");
+  check("a fan who comes online gets the bump without anyone approving it", await waitFor(async () => sent.some((s) => s.chat === "8881" && s.text.startsWith("hey "))));
+  check("Bump fans off", (await u1.call("PUT", flags, { bump: false })).status === 200 && !webhookCalls.at(-1)?.body.events.includes("users.online"));
+  await online(8882, "on-2");
+  await sleep(1800);
+  check("with the switch off a fan who comes online gets nothing", !sent.some((s) => ["8882", "8883"].includes(s.chat)) && (await q("SELECT * FROM outbox WHERE fan_id IN ('8882','8883')")).length === 0);
+
+  // ---- another creator's photos never reach the page; a fan's do
+  for (const [fan, price] of [["9201", 25], ["9202", null]] as const) {
+    await signedWebhook(token, HOOK_SECRET, msgEvt(A1, Number(fan), "hi there"), `creator-${fan}`);
+    for (const [dir, p] of [["in", price], ["in", null], ["out", null]] as const) await q("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, media, price) VALUES (?, ?, ?, ?, 'look', ?, ?::jsonb, ?)", A1, fan, dir, dir === "in" ? "fan" : "human", Date.now(), JSON.stringify([{ id: "77", type: "photo", locked: false, price: 0, url: "https://example.invalid/x.jpg" }]), p);
+  }
+  const shown = async (fan: string) => ((await u1.call("GET", `/api/accounts/${A1}/fans/${fan}`)).json.messages as { direction: string; text: string; media: unknown[]; hiddenMedia: number }[]).filter((m) => m.text === "look").map((m) => `${m.direction}:${m.media.length}:${m.hiddenMedia}`).join(" ");
+  const [ofCreator, ofFan] = [await shown("9201"), await shown("9202")];
+  check("another creator's media is left out of the chat, our own and a fan's stay", ofCreator === "in:0:1 in:0:1 out:1:0" && ofFan === "in:1:0 in:1:0 out:1:0", `${ofCreator} | ${ofFan}`);
+
+  // ---- Jazz for one chat only: the account's "Handle chats" is off, one chat is switched on
+  const jazzOf = (fan: string, on: boolean, who = u1) => who.call("POST", `/api/accounts/${A1}/fans/${fan}/jazz`, { on });
+  const draftsOf = (fan: string) => q("SELECT * FROM outbox WHERE fan_id=? AND status='draft'", fan);
+  await u1.call("PUT", `/api/accounts/${A1}`, { ...goodSettings, ai_enabled: false, send_mode: "draft" });
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9101, "price please?"), "chat-1");
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9102, "price please?"), "chat-2");
+  await sleep(1800);
+  check("Handle chats off: no chat gets a draft", (await draftsOf("9101")).length === 0 && (await draftsOf("9102")).length === 0);
+  const jz = await jazzOf("9101", true);
+  check("Jazz switched on for one chat answers the fan who already waits, as a draft", jz.status === 200 && (await waitFor(async () => (await draftsOf("9101")).length === 1)), jz.text);
+  // auto-send for one chat, while the account stays on draft
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9103, "price please?"), "chat-5");
+  const autoChat = await u1.call("POST", `/api/accounts/${A1}/fans/9103/jazz`, { on: true, sendMode: "auto" });
+  check("auto-send for one chat: that fan is answered without approval, the others still get drafts", autoChat.status === 200 && (await waitFor(async () => sent.some((s) => s.chat === "9103"))) && !sent.some((s) => s.chat === "9101"), autoChat.text);
+  await u1.call("POST", `/api/accounts/${A1}/auto-pause`, { paused: true });
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9103, "and now, price?"), "chat-6");
+  check("pausing auto-send stops that chat too: its reply waits as a draft", (await waitFor(async () => (await draftsOf("9103")).length === 1)) && sent.filter((s) => s.chat === "9103").length === 1);
+  await u1.call("POST", `/api/accounts/${A1}/auto-pause`, { paused: false });
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9102, "hello?"), "chat-3");
+  await sleep(1800);
+  check("the other chats stay without Jazz", (await draftsOf("9102")).length === 0);
+  await jazzOf("9102", true);
+  await waitFor(async () => (await draftsOf("9102")).length === 1);
+  await jazzOf("9102", false);
+  await signedWebhook(token, HOOK_SECRET, msgEvt(A1, 9102, "and the price?"), "chat-4");
+  await sleep(1800);
+  check("switched off again: no new draft for that chat", (await draftsOf("9102")).length <= 1 && (await q("SELECT ai_on, mode FROM fans WHERE fan_id='9102'"))[0]?.ai_on === false);
+  await u1.call("PUT", flags, { handleChats: false });
+  check("switching Handle chats off also clears the chats switched on one by one", (await q("SELECT 1 AS x FROM fans WHERE ai_on")).length === 0);
+
   // ---- usage
   const usage = await u1.call("GET", `/api/accounts/${A1}/usage`);
   check("AI usage is logged", usage.status === 200 && usage.json.byModel[0]?.calls > 3, usage.text);
@@ -153,6 +207,7 @@ try {
   check("user 2 cannot read user 1's account", (await u2.call("GET", `/api/accounts/${A1}/fans`)).status === 404);
   check("user 2 cannot read user 1's fan", (await u2.call("GET", `/api/accounts/${A1}/fans/111`)).status === 404);
   check("user 2 cannot change user 1's settings", (await u2.call("PUT", `/api/accounts/${A1}`, goodSettings)).status === 404);
+  check("user 2 cannot switch Jazz on in user 1's chat", (await jazzOf("111", true, u2)).status === 404);
   check("user 2 cannot sync user 1's account", (await u2.call("POST", `/api/accounts/${A1}/sync`)).status === 404);
   const d333 = (await q("SELECT id FROM outbox WHERE fan_id='333'"))[0];
   check("user 2 cannot approve user 1's draft", (await u2.call("POST", `/api/outbox/${d333.id}/approve`, {})).status === 404 && (await q("SELECT status FROM outbox WHERE id=?", d333.id))[0].status === "draft");

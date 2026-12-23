@@ -67,7 +67,6 @@ export function TargetingDrawer(props: Props) {
       {bump && (
         <>
           <p className="muted">Fans who match any rule below do not get bump messages.</p>
-          <div className="note">These rules are saved here. Bumps are not sent yet.</div>
           {days(bump.newFans, (newFans) => setBump({ ...bump, newFans }), "Exclude new fans", "Exclude fans who have been subscribed for less than:")}
           {days(bump.oldFans, (oldFans) => setBump({ ...bump, oldFans }), "Exclude old fans", "Exclude fans who have been subscribed for more than:")}
           <Card><Head title="Exclude fan lists">Select lists to exclude from bump automation.</Head>

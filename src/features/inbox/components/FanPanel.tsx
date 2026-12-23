@@ -23,7 +23,7 @@ const TABS = [["insights", "Fan info"], ["history", "Purchases"], ["flows", "Flo
  * The right-hand panel of an open chat (SuperCreator's layout): Insights (what is known, then the numbers), Purchase History (his tips and unlocks in this chat)
  * and Flows. A "-" is a value we do not have (where he came from, his location and language are not read from the provider yet).
  */
-export function FanPanel({ fan, facts, flows, flowList, only, payments, messages, topPercent, base, changed, thumbs }: { fan: FanView; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; only?: (typeof TABS)[number][0]; payments: PaymentView[]; messages: MessageView[]; topPercent: number | null; base: string; changed: () => Promise<void> | void; thumbs: (m: MessageView) => ReactNode }) {
+export function FanPanel({ jazzOn = true, fan, facts, flows, flowList, only, payments, messages, topPercent, base, changed, thumbs }: { /** Jazz answers this chat (the account or this chat is switched on). */ jazzOn?: boolean; fan: FanView; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; only?: (typeof TABS)[number][0]; payments: PaymentView[]; messages: MessageView[]; topPercent: number | null; base: string; changed: () => Promise<void> | void; thumbs: (m: MessageView) => ReactNode }) {
   const shown = fan.name || fan.username || fan.fan_id;
   const [picked, setTab] = useState<(typeof TABS)[number][0]>("insights");
   const tab = only ?? picked; // `only` fixes the tab (Try Jazz has its own tab bar)
@@ -67,7 +67,7 @@ export function FanPanel({ fan, facts, flows, flowList, only, payments, messages
             </div>
           </div>
           <div className="fi-tags">
-            <span className={`chip${fan.mode === "human" ? " warn" : " on"}`}>{fan.mode === "human" ? "With a person" : `${AI_NAME} handles the chat`}</span>
+            <span className={`chip${fan.mode === "human" ? " warn" : jazzOn ? " on" : ""}`}>{fan.mode === "human" ? "With a person" : jazzOn ? `${AI_NAME} handles the chat` : `${AI_NAME} is off for this chat`}</span>
             {fan.expires_at != null && <span className="chip">{fan.expires_at < Date.now() ? "Subscription ended" : "Subscribed"}</span>}
           </div>
           <div className="fi-nick" title={`Messages greet him by this nickname ({name}).`}><span className="muted">Nickname</span><Nickname value={fan.nickname ?? ""} onSave={async (nickname) => { await call("PATCH", base, { nickname }); await changed(); }} /></div>

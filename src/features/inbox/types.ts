@@ -10,6 +10,10 @@ export type FanView = {
   tier: string;
   mode: "assistant" | "human";
   handoff_reason: string | null;
+  /** Jazz was switched on for this one chat while the account's "Handle chats" is off. */
+  ai_on?: boolean;
+  /** How Jazz's replies go out in this chat; empty = like the account. */
+  ai_mode?: "draft" | "auto" | null;
   ai_summary: string | null;
   last_paid_at: number | null;
   last_message_at: number | null;
@@ -49,7 +53,7 @@ export type FlowInfo = { id: number; title: string; status: "draft" | "active" |
 export type FlowRunView = { id: number; flow_name: string; status: "running" | "done" | "stopped"; step: string | null; started_at: number; finished_at: number | null };
 
 /** The inbox filters (SuperCreator's Filters panel): spend range, subscribed within N days, and hiding the chats Jazz is handling. */
-export type FanFilter = { q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number };
+export type FanFilter = { q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number; /** only these fans */ only?: string[] };
 /** A fan in a list, with how many AI drafts wait for a person. */
 export type FanRow = FanView & { pending: number; /** His newest message is not answered yet (the last one in the chat is from him). */ unread: boolean };
 
@@ -63,6 +67,8 @@ export type MessageView = {
   text: string;
   created_at: number;
   media: MediaView[];
+  /** How many photos/videos of this message are left out because the sender is another creator. */
+  hiddenMedia?: number;
   /** Who sent this reply from Fan Desk (an owner or a chatter), when known. */
   sentBy?: string | null;
   /** A paid message: its price, and whether the fan opened (bought) it. */

@@ -1,6 +1,9 @@
 import "server-only";
 import crypto from "node:crypto";
 import { db } from "../../lib/db.ts";
+import { CREATOR_CHAT } from "../inbox/queries.ts";
+
+const DAY = 24 * 60 * 60 * 1000;
 
 export type OutboxItem = {
   id: string;
@@ -20,6 +23,8 @@ export type OutboxItem = {
   /** A reply with attachments: vault media ids and the pay-per-view price. */
   media: string[] | null;
   price: number | null;
+  /** Set on a bump. "tip" = the thank-you after a payment: it may go to a fan who is with a person, every other bump may not. */
+  campaign: "bump" | "tip" | null;
 };
 
 export async function createOutboxItem(
@@ -30,7 +35,7 @@ export async function createOutboxItem(
   status: "draft" | "queued",
   error: string | null = null,
   approvedBy: number | null = null,
-  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft"; campaign?: "bump"; wouldAuto?: boolean } = {},
+  extra: { media?: string[]; price?: number; delayMs?: number; decision?: "auto" | "draft"; campaign?: "bump" | "tip"; wouldAuto?: boolean } = {},
 ): Promise<string> {
   const id = crypto.randomUUID(); // also the provider's Idempotency-Key
   const now = Date.now();
@@ -82,6 +87,11 @@ export async function cancelAssistantWork(accountId: string, fanId: string): Pro
   );
 }
 
+/** The fan wrote: a bump that still waits (for its moment or for a person) makes no sense any more. */
+export async function dropBumps(accountId: string, fanId: string): Promise<void> {
+  await db.run("UPDATE outbox SET status = 'rejected', error = 'the fan wrote first', updated_at = ? WHERE account_id = ? AND fan_id = ? AND campaign IS NOT NULL AND status IN ('draft','queued') AND approved_by IS NULL", [Date.now(), accountId, fanId]);
+}
+
 /** The provider key was removed: nothing for these accounts may be sent any more. */
 export async function cancelAllWork(accountId: string): Promise<void> {
   await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [accountId]);
@@ -118,7 +128,7 @@ export async function isOurMessage(accountId: string, fanId: string, msgId: stri
   const row = await db.one(
     `SELECT 1 FROM outbox WHERE account_id = ? AND fan_id = ?
        AND ((of_message_id IS NOT NULL AND of_message_id = ?)
-         OR (status IN ('queued','sent','unknown') AND text = ? AND updated_at > ?))`,
+         OR (status IN ('queued','sending','sent','unknown') AND text = ? AND updated_at > ?))`,
     [accountId, fanId, msgId, text, Date.now() - 10 * 60 * 1000],
   );
   return !!row;
@@ -167,9 +177,13 @@ export async function markDraft(id: string, guard: string): Promise<void> {
   await db.run("UPDATE outbox SET status = 'draft', decision = 'draft', guard = ?, error = ?, updated_at = ? WHERE id = ?", [guard, guard, Date.now(), id]);
 }
 
-/** Replies Jazz sent on its own (nobody approved them) since this time: the daily limit counts these. */
-export async function autoSentSince(accountId: string, since: number): Promise<number> {
-  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND source = 'assistant' AND approved_by IS NULL AND status = 'sent' AND updated_at > ?", [accountId, since]);
+/** Messages that went out on their own (nobody approved them) since this time: the daily limit counts these, replies and bumps apart. `waiting` adds the ones on their way. */
+export async function autoSentSince(accountId: string, since: number, bumps: boolean, waiting = false): Promise<number> {
+  const row = await db.one<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND source = 'assistant' AND approved_by IS NULL AND (campaign IS NOT NULL) = ?
+       AND ((status = 'sent' AND updated_at > ?) OR (? AND status IN ('queued','sending')))`,
+    [accountId, bumps, since, waiting],
+  );
   return row!.n;
 }
 
@@ -206,34 +220,52 @@ export const waitingChats = (now: number, minWaitMs: number, maxAgeMs: number) =
      FROM fans f JOIN accounts a ON a.account_id = f.account_id
      WHERE f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ?
        AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'in'
-       AND (f.mode = 'human' OR a.ai_enabled = 0 OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status = 'draft'))
+       AND (f.mode = 'human' OR (a.ai_enabled = 0 AND NOT f.ai_on) OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status = 'draft'))
      ORDER BY f.last_message_at LIMIT 500`,
     [now - minWaitMs, now - maxAgeMs],
   );
 
-// ---- the "Gone quiet" bump
-/** Accounts where Jazz is on: the bump runner looks at these. */
-export const aiAccountIds = () => db.all<{ account_id: string }>("SELECT account_id FROM accounts WHERE ai_enabled = 1").then((r) => r.map((x) => x.account_id));
-
-/** Bump drafts nobody has dealt with yet: the runner stops adding when too many wait. */
+// ---- bumps
+/** Bump drafts nobody has dealt with yet: no new ones while too many wait. */
 export async function pendingBumpDrafts(accountId: string): Promise<number> {
-  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND campaign = 'bump' AND status = 'draft'", [accountId]);
+  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND campaign IS NOT NULL AND status = 'draft'", [accountId]);
   return Number(row?.n ?? 0);
 }
 
+type BumpText = { message: string; onlyLists?: number[]; neverLists?: number[] };
+type BumpRules = { gapMs: number; cooldownMs: number; minDays: number | null; maxDays: number | null; excludeLists: number[] };
+/** Who is asked about: the one fan who just did something (`paid`: he is with a person because of it), or every fan whose chat went quiet, but not longer ago than `quietMaxMs`. */
+type BumpWho = { fanId: string; paid?: boolean } | { quietMaxMs: number; limit: number };
+
 /**
- * Fans whose chat has been still for at least `quietMs` (but not for `maxQuietMs`), who are with Jazz, have no draft waiting, and got no bump within `cooldownMs`.
- * The most recently active first: they are the likeliest to answer.
+ * The fans who may get this bump now, with their text (`{name}` filled in), the most recently active first. Every rule about who may be bumped is here:
+ * with Jazz and not with a person, subscription still running, not a new/old/listed fan the account excludes, nothing said on either side for the account's gap,
+ * nothing of ours waiting or on its way, no bump within the cooldown, and never the same words twice. A quiet chat must also end with our message: a fan who waits for an answer needs one, not a bump.
  */
-export const quietFanIds = (accountId: string, now: number, quietMs: number, maxQuietMs: number, cooldownMs: number, limit: number) =>
-  db.all<{ fan_id: string }>(
-    `SELECT f.fan_id FROM fans f
-     WHERE f.account_id = ? AND f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ? AND f.mode = 'assistant'
-       AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'out' -- the fan is not waiting for an answer
-       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND (o.status = 'draft' OR (o.campaign = 'bump' AND o.created_at > ? AND NOT (o.status = 'rejected' AND COALESCE(o.error, '') = 'fan handed to human'))))
-     ORDER BY f.last_message_at DESC LIMIT ?`,
-    [accountId, now - quietMs, now - maxQuietMs, now - cooldownMs, limit],
-  ).then((r) => r.map((x) => x.fan_id));
+export const fansToBump = (accountId: string, b: BumpText, r: BumpRules, now: number, who: BumpWho) => {
+  const text = "replace(?, '{name}', COALESCE(NULLIF(btrim(f.name), ''), 'babe'))";
+  const [scope, params] = "fanId" in who
+    ? ["AND f.fan_id = ? AND (f.mode = 'assistant' OR ?) AND (last.created_at IS NULL OR last.created_at <= ?) LIMIT 1", [who.fanId, !!who.paid, now - r.gapMs]]
+    : ["AND f.has_chat AND f.mode = 'assistant' AND last.direction = 'out' AND last.created_at <= ? AND last.created_at > ? ORDER BY last.created_at DESC LIMIT ?", [now - r.gapMs, now - who.quietMaxMs, who.limit]];
+  return db.all<{ fan_id: string; text: string }>(
+    `SELECT f.fan_id, ${text} AS text FROM fans f
+     LEFT JOIN LATERAL (SELECT m.direction, m.created_at FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id AND m.source <> 'system' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) last ON true
+     WHERE f.account_id = ? AND (f.expires_at IS NULL OR f.expires_at > ?) AND NOT ${CREATOR_CHAT}
+       AND (f.subscribed_at IS NULL OR (f.subscribed_at <= ? AND f.subscribed_at >= ?))
+       AND NOT EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[]))
+       AND (cardinality(?::int[]) = 0 OR EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[])))
+       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id
+         AND NOT (o.status = 'rejected' AND COALESCE(o.error, '') IN ('fan handed to human', 'the fan wrote first')) -- dropped by us before he saw it
+         AND (o.status IN ('draft', 'queued', 'sending') OR ${text} IN (o.text, o.draft_text) OR (o.campaign IS NOT NULL AND o.created_at > ?) OR (o.status <> 'rejected' AND o.created_at > ?)))
+       ${scope}`,
+    [
+      b.message, accountId, now,
+      r.minDays == null ? now : now - r.minDays * DAY, r.maxDays == null ? 0 : now - r.maxDays * DAY,
+      [...r.excludeLists, ...(b.neverLists ?? [])], b.onlyLists ?? [], b.onlyLists ?? [],
+      b.message, now - r.cooldownMs, now - r.gapMs, ...params,
+    ],
+  );
+};
 
 /** Shadow mode: how Jazz's drafts fared. Of the drafts written since `since` (account in draft mode), how many the auto-send checks would have let go, and what the team did with those. */
 export async function shadowCounts(accountId: string, since: number) {

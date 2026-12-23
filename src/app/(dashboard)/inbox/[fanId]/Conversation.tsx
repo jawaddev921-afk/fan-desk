@@ -18,6 +18,7 @@ import { ManagerStrip } from "./ManagerStrip.tsx";
 import type { FanDetail } from "@/app/api/_lib/views.ts";
 import type { MediaView, MessageView } from "@/features/inbox/types.ts";
 import { Avatar } from "@/components/common/Avatar.tsx";
+import { Select } from "@/components/common/Select.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { ApiError, enc } from "@/lib/client/api.ts";
 import { useInbox } from "../inbox-context.tsx";
@@ -29,7 +30,7 @@ const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit
 export function Conversation({ fanId }: { fanId: string }) {
   const { me, account, call, run, refreshMe, setFlash } = useSession();
   const { reload } = useInbox();
-  const { prompt } = useDialogs();
+  const { confirm, prompt } = useDialogs();
   const accountId = account?.accountId;
   const [detail, setDetail] = useState<FanDetail | null>(null);
   const [missing, setMissing] = useState(false);
@@ -103,7 +104,14 @@ export function Conversation({ fanId }: { fanId: string }) {
   const canLibrary = perms.includes("library.use");
   const canRelease = perms.includes("izzy.turn_on_escalated");
 
-  const jazz = fan.mode === "human" ? "paused: a person has this chat" : account?.aiEnabled ? "is on for this chat" : "is off in the creator settings";
+  const jazzOn = fan.mode === "assistant" && (!!account?.aiEnabled || !!fan.ai_on);
+  const sendMode = fan.ai_mode ?? account?.sendMode ?? "draft";
+  const jazz = fan.mode === "human" ? "paused: a person has this chat" : jazzOn ? (sendMode === "auto" ? (account?.autoPaused ? "auto-send is paused: replies wait as drafts" : "answers this chat by itself") : "writes drafts for this chat") : "is off for this chat";
+  const setSendMode = async (to: string) => {
+    if (to === sendMode || (to === "auto" && !(await confirm(`${AI_NAME} answers ${fanName(fan)} by itself. Nobody reads a message before it goes out.`, "Use auto-send")))) return;
+    await act(() => call("POST", `${base}/jazz`, { on: true, sendMode: to }));
+  };
+  const mayJazz = jazzOn ? ["inbox.reply", "izzy.turn_off", "izzy.turn_on_escalated"].some((p) => (perms as string[]).includes(p)) : (account?.aiEnabled || perms.includes("izzy.setup_settings")) && (fan.mode === "assistant" || canRelease);
   return (
     <>
       <div className="chat-col">
@@ -121,6 +129,8 @@ export function Conversation({ fanId }: { fanId: string }) {
           </span>
         )}
         <span className="grow" />
+        {(jazzOn || mayJazz) && <label className="chat-jazz" title={jazzOn ? `${AI_NAME} ${sendMode === "auto" ? "answers" : "writes drafts for"} this chat` : `Switch ${AI_NAME} on for this chat only`}>{AI_NAME}<input type="checkbox" role="switch" aria-label={`${AI_NAME} for this chat`} checked={jazzOn} disabled={busy || !mayJazz} onChange={(e) => { const on = e.target.checked; void act(() => call("POST", `${base}/jazz`, { on })); }} /></label>}
+        {jazzOn && perms.includes("izzy.setup_settings") && <span className="chat-mode"><Select ariaLabel="How replies go out in this chat" value={sendMode} disabled={busy} onChange={(v) => void setSendMode(v)} options={[{ value: "draft", label: "Draft" }, { value: "auto", label: "Auto-send" }]} /></span>}
         {canReply && (
           <button type="button" className="help-btn" title="Ask for help: tell the Team Manager you need help with this chat" aria-label="Ask for help with this chat" onClick={() => void run(async () => {
             const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true, title: "Ask for help" });
@@ -151,7 +161,8 @@ export function Conversation({ fanId }: { fanId: string }) {
             <MediaGrid lock={ppv(m) && !m.opened} items={m.media.filter((x) => !x.locked)} srcOf={(x) => (x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}` : null)} />
             {note.kind === "tip" && <span className="pay-chip">Tip{note.amount != null ? ` \u00b7 ${money(note.amount)}` : ""}</span>}
             {note.kind === "tip" ? (note.text && <div>{note.text}</div>) : note.kind === "text" ? note.text : null}
-            {note.kind === "media-only" && m.media.length === 0 && <span className="media-tag">{note.count} media</span>}
+            {!!m.hiddenMedia && <span className="media-tag">{m.hiddenMedia} media hidden: another creator&apos;s content</span>}
+            {note.kind === "media-only" && m.media.length === 0 && !m.hiddenMedia && <span className="media-tag">{note.count} media</span>}
             <span className="msg-foot"><span>{m.direction === "out" ? (m.sentBy ? `Sent by ${m.sentBy}` : m.source === "assistant" ? AI_NAME : "") : ""}</span><time dateTime={new Date(m.created_at).toISOString()}>{clock(m.created_at)}</time></span>
             {ppv(m) && <div className="ppv-bar"><LockIcon /><b>{money(m.price!)} {m.opened ? "paid" : "not paid yet"}</b>{!m.opened && <HourglassIcon />}</div>}
           </div>
@@ -206,7 +217,7 @@ export function Conversation({ fanId }: { fanId: string }) {
           : <div className="composer-locked">You can read this chat. Chatters answer chats.</div>
       )}
       </div>
-      <FanPanel fan={fan} facts={detail.facts} flows={detail.flows} flowList={detail.flowList} payments={detail.payments} messages={messages} topPercent={detail.topPercent} base={base} changed={load}
+      <FanPanel fan={fan} jazzOn={jazzOn} facts={detail.facts} flows={detail.flows} flowList={detail.flowList} payments={detail.payments} messages={messages} topPercent={detail.topPercent} base={base} changed={load}
         thumbs={(m) => m.media.slice(0, 3).map((x) => {
           const src = x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}` : null;
           if (!src) return <span key={x.id} className="ph-thumb lock" aria-label={`${x.type} not available`}><LockIcon /></span>;

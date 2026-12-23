@@ -4,6 +4,8 @@ import Link from "next/link";
 import { AI_NAME } from "@/config/ai.ts";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
+import { useDialogs } from "@/components/common/Dialogs.tsx";
+import { Select } from "@/components/common/Select.tsx";
 import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx";
 import { ArrowLeftIcon, BookIcon, ImageIcon, MegaphoneIcon, SparkIcon, UserIcon } from "@/components/common/icons.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
@@ -27,6 +29,7 @@ function Toggle({ label, checked, disabled, onChange }: { label: string; checked
 
 export function CreatorScreen({ accountId }: { accountId: string }) {
   const { account, call, run, setMe } = useSession();
+  const { confirm } = useDialogs();
   const [view, setView] = useState<CreatorView | null>(null);
   const [tab, setTab] = useState<Tab>("bio");
   const [trying, setTrying] = useState(false);
@@ -38,10 +41,15 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
   if (!view || !account) return <Loading />;
 
   const patch = (p: Partial<CreatorView>) => setView({ ...view, ...p });
-  const flag = (body: { enabled?: boolean; bump?: boolean; handleChats?: boolean }) => run(async () => {
+  const flag = (body: { enabled?: boolean; bump?: boolean; handleChats?: boolean; sendMode?: string; bumpMode?: string }) => run(async () => {
     setMe((await call<{ me: MeView }>("PUT", `${base}/flags`, body)).me);
     await reload();
   });
+  /** Draft or auto-send, for replies or for bumps. Auto-send reaches real fans with nobody reading it first, so it is asked once. */
+  const mode = async (key: "sendMode" | "bumpMode", to: string) => {
+    const what = key === "sendMode" ? `While "Handle chats with AI" is on, ${AI_NAME} answers every fan by itself.` : `While "Bump fans" is on, your bump messages go out by themselves.`;
+    if (to !== account[key] && (to === "draft" || (await confirm(`${what} Nobody reads a message before it goes out.`, "Use auto-send")))) await flag({ [key]: to });
+  };
   const off = !view.flags.enabled;
   const tabs: { id: Tab; title: string; icon: ReactNode; badge: string }[] = [
     { id: "bio", title: "Bio", icon: <UserIcon />, badge: `${bioPercent(view.values)}%` },
@@ -64,18 +72,21 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
           <Avatar name={account.settings.name} id={accountId} src={account.hasAvatar ? `/api/accounts/${enc(accountId)}/photo` : null} />
           <div className="grow">
             <h3 className="first">{AI_NAME} AI chatter</h3>
-            <p className="muted">{AI_NAME} writes draft replies in {account.settings.name}&apos;s voice, bumps fans, and suggests what to sell. You approve every draft.</p>
+            <p className="muted">{AI_NAME} writes replies in {account.settings.name}&apos;s voice, bumps fans, and suggests what to sell. A draft waits until you approve it; with auto-send it goes out by itself.</p>
           </div>
           <button type="button" onClick={() => setTrying(true)}>Try {AI_NAME}</button>
           <Toggle label={`${AI_NAME} on`} checked={view.flags.enabled} onChange={(enabled) => void flag({ enabled })} />
         </div>
+        {account.autoPaused && (account.sendMode === "auto" || account.bumpMode === "auto") && <div className="note" role="alert"><b>Auto-send is paused.</b> {account.autoPaused.reason} <Link href="/assistant">Resume it in the {AI_NAME} tab</Link></div>}
         <div className={off ? "ai-subs off" : "ai-subs"}>
           <div className="card sub">
-            <div className="ai-top"><SparkIcon /><div className="grow"><b>Handle chats with AI</b><p className="muted">Write a draft reply to every fan message, in the creator&apos;s tone, and suggest products to sell.</p></div><Toggle label="Handle chats with AI" checked={account.aiEnabled} disabled={off} onChange={(handleChats) => void flag({ handleChats })} /></div>
+            <div className="ai-top"><SparkIcon /><div className="grow"><b>Handle chats with AI</b><p className="muted">{account.sendMode === "auto" ? "Reply" : "Write a draft reply"} to every fan message, in the creator&apos;s tone, and suggest products to sell.</p></div><Toggle label="Handle chats with AI" checked={account.aiEnabled} disabled={off} onChange={(handleChats) => void flag({ handleChats })} /></div>
+            <Select ariaLabel="How replies go out" value={account.sendMode} disabled={off} onChange={(v) => void mode("sendMode", v)} options={[{ value: "draft", label: "Draft: a person approves each reply" }, { value: "auto", label: "Auto-send: replies go out by themselves" }]} />
             <button type="button" className="link-btn" onClick={() => setDrawer("chats")}><UserIcon /> Choose who {AI_NAME} messages</button>
           </div>
           <div className="card sub">
-            <div className="ai-top"><MegaphoneIcon /><div className="grow"><b>Bump fans</b><p className="muted">Message fans the moment they come online, tip, or engage with posts.</p></div><Toggle label="Bump fans" checked={view.flags.bump} disabled={off} onChange={(bump) => void flag({ bump })} /></div>
+            <div className="ai-top"><MegaphoneIcon /><div className="grow"><b>Bump fans</b><p className="muted">Message fans the moment they come online, tip, or like a post, and when a chat goes quiet.</p></div><Toggle label="Bump fans" checked={view.flags.bump} disabled={off} onChange={(bump) => void flag({ bump })} /></div>
+            <Select ariaLabel="How bumps go out" value={account.bumpMode} disabled={off} onChange={(v) => void mode("bumpMode", v)} options={[{ value: "draft", label: "Draft: a person approves each bump" }, { value: "auto", label: "Auto-send: bumps go out by themselves" }]} />
             <button type="button" className="link-btn" onClick={() => setDrawer("bump")}><UserIcon /> Exclude fans from Bump</button>
           </div>
         </div>

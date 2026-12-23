@@ -2066,8 +2066,9 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .pop-wrap > .inbox-filters { position: absolute; top: calc(100% + 8px); left: auto; right: -52px; width: 340px; max-height: calc(100dvh - 190px); }
 .bell-wrap > .notif-pop { top: 70px; left: 372px; }
 
-/* Safe Mode: every picture and video in a chat is blurred */
-[data-safe="1"] .msg-media, [data-safe="1"] .ph-thumb, [data-safe="1"] .sel-thumb img, [data-safe="1"] .sm-bubble img, [data-safe="1"] .media-box { filter: blur(40px); }
+/* Safe Mode: every picture and video in the app is blurred (profile pictures less: they are small) */
+[data-safe="1"] :is(img, video) { filter: blur(40px) !important; }
+[data-safe="1"] .av img { filter: blur(8px) !important; }
 .profile-link { display: block; padding: 8px 10px; border-radius: 8px; color: var(--text); }
 .profile-link:hover { background: var(--surface2); }
 /* Settings */
@@ -2789,3 +2790,12 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
   select optgroup { padding: 6px 4px 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
 }
 @media (prefers-reduced-motion: reduce) { select::picker(select), select::picker-icon { transition: none; } }
+.chat-jazz { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.chat-mode { flex: none; }
+.chat-mode .dd-btn { min-height: 36px; padding: 6px 10px; min-width: 112px; }
+/* a narrow chat column: the nickname gives way first, then the name; the switches never do */
+.detail-head .who-name { min-width: 90px; }
+.detail-head .chat-jazz { flex: none; }
+.detail-head .nick-btn { flex: 0 1000 auto; min-width: 26px; overflow: hidden; white-space: nowrap; }
+.detail-head .nick-btn span { overflow: hidden; text-overflow: ellipsis; }
+.detail-head .nick-btn svg { flex: none; }

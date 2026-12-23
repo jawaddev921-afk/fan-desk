@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "../../lib/db.ts";
 import { IMPORT_DAILY_CALLS, IMPORT_PAUSED_FOR_GOOD, IMPORT_PAUSES_MS, IMPORT_STRIKE_MEMORY_MS } from "./schema.ts";
-import { BUILTIN_ROLES, TEAM_PERMISSIONS, type TeamPermission, type TeamRole } from "./types.ts";
+import { BUILTIN_ROLES, TEAM_PERMISSIONS, type SendMode, type TeamPermission, type TeamRole } from "./types.ts";
 
 export type Connection = {
   user_id: number;
@@ -15,6 +15,8 @@ export type Connection = {
   webhook_id: string | null;
   webhook_error: string | null;
   webhook_registered_at: number | null;
+  /** The webhook also asks for "a fan came online" (an account of this owner bumps fans). */
+  online_events: boolean;
   updated_at: number;
 };
 
@@ -26,7 +28,9 @@ export type Account = {
   settings: string;
   ai_enabled: number;
   avatar_url: string | null;
-  send_mode: "draft" | "auto";
+  /** How replies go out, and how bumps do: a person approves each one, or by themselves while the switch is on. */
+  send_mode: SendMode;
+  bump_mode: SendMode;
   /** Auto-send is paused (by a person or the circuit breaker) since this time; null = not paused. */
   auto_paused_at: number | null;
   auto_pause_reason: string | null;
@@ -378,6 +382,8 @@ export async function insertAccount(accountId: string, userId: number, username:
 }
 
 export const setAiEnabled = (accountId: string, on: boolean) => db.run("UPDATE accounts SET ai_enabled = ? WHERE account_id = ?", [on ? 1 : 0, accountId]);
+export const setSendModes = (accountId: string, replies: SendMode, bumps: SendMode) => db.run("UPDATE accounts SET send_mode = ?, bump_mode = ? WHERE account_id = ?", [replies, bumps, accountId]);
+export const setOnlineWanted = (userId: number, on: boolean) => db.run("UPDATE connections SET online_events = ? WHERE user_id = ?", [on, userId]);
 
 /** Pause auto-send. False when it was already paused (the first reason is kept, so a breaker that keeps firing does not rewrite it). */
 export async function setAutoPaused(accountId: string, reason: string, byUserId: number | null): Promise<boolean> {
@@ -387,7 +393,7 @@ export async function clearAutoPaused(accountId: string): Promise<boolean> {
   return (await db.run("UPDATE accounts SET auto_paused_at = NULL, auto_pause_reason = NULL, auto_paused_by = NULL WHERE account_id = ? AND auto_paused_at IS NOT NULL", [accountId])) > 0;
 }
 
-export async function saveSettings(accountId: string, settingsJson: string, aiEnabled: boolean, sendMode: "draft" | "auto"): Promise<void> {
+export async function saveSettings(accountId: string, settingsJson: string, aiEnabled: boolean, sendMode: SendMode): Promise<void> {
   await db.run("UPDATE accounts SET settings = ?, ai_enabled = ?, send_mode = ? WHERE account_id = ?", [settingsJson, aiEnabled ? 1 : 0, sendMode, accountId]);
 }
 
@@ -599,6 +605,10 @@ export const activityOf = (ownerId: number, viewerId: number, limit: number) =>
 /** The "chat went to a person" events of one account since a time, newest first (the detail reads "<fan>: <reason>"). */
 export const escalationEvents = (ownerId: number, accountId: string, since: number, limit: number) =>
   db.all<{ detail: string; created_at: number }>("SELECT detail, created_at FROM team_activity WHERE owner_id = ? AND account_id = ? AND action = 'fan.escalated' AND created_at > ? ORDER BY created_at DESC LIMIT ?", [ownerId, accountId, since, limit]);
+
+/** When Jazz last warned this fan off a restricted topic, since a time (null: not warned). */
+export const lastWarning = async (accountId: string, fanId: string, since: number): Promise<number | null> =>
+  (await db.one<{ at: number | null }>("SELECT MAX(created_at) AS at FROM team_activity WHERE account_id = ? AND fan_id = ? AND action = 'fan.warned' AND created_at > ?", [accountId, fanId, since]))?.at ?? null;
 
 /** Replies each member sent (approved_by on a sent outbox row) in the last 7 and 30 days, and how many chats are assigned to them. */
 export async function performanceOf(ownerId: number, now: number): Promise<Map<number, { sent7: number; sent30: number; assigned: number }>> {

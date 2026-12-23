@@ -6,6 +6,7 @@ const pg = await startTestDb();
 process.env.DATABASE_URL = pg.url;
 process.env.DB_POOL_MAX = "1";
 process.env.APP_SECRET ||= "ab".repeat(32);
+process.env.AI_PROVIDER = "ollama"; // something to write with, so "Handle chats" may be switched on (nothing calls it here)
 const { encrypt } = await import("../../../src/lib/crypto.ts");
 const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");

@@ -6,11 +6,11 @@ import { config } from "../../lib/config.ts";
 import { safeEqual } from "../../lib/crypto.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { accessibleAccount } from "../accounts/queries.ts";
-import { assertMayReply, assertOwnChat, escalationReasons, requireAccountAccess, requireConnection } from "../accounts/service.ts";
+import { assertMayReply, assertMayStartAuto, assertOwnChat, escalationReasons, recordEvent, requireAccountAccess, requireConnection, requirePermission, requireWriter } from "../accounts/service.ts";
 import { purgeExpiredSessions, rateLimit } from "../auth/service.ts";
-import { getFan, setAssigned, setFanMode } from "../inbox/queries.ts";
+import { getFan, setAssigned, setChatAi, setChatMode, setFanMode } from "../inbox/queries.ts";
 import { z } from "zod";
-import { runListSyncs, runSpendFill } from "../creator/service.ts";
+import { creatorEnabled, runListSyncs, runSpendFill } from "../creator/service.ts";
 import { purgeOldData, requireFanId, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import { ApproveBody, ReplyBody } from "./schema.ts";
@@ -32,7 +32,7 @@ export const approveHandler: Handler = async (ctx) => {
   checkLength(edited);
   const fan = await getFan(item.account_id, item.fan_id);
   if (fan) await assertOwnChat(ctx.user.id, fan.assigned_user_id);
-  if (item.source === "assistant" && fan?.mode === "human") throw new HttpError(409, "This fan was handed to a person; write the reply yourself.");
+  if (item.source === "assistant" && item.campaign !== "tip" && fan?.mode === "human") throw new HttpError(409, "This fan was handed to a person; write the reply yourself.");
   await store.approveDraft(item.id, edited || null, ctx.user.id);
   return { ok: true };
 };
@@ -69,6 +69,35 @@ export const regenerateHandler: Handler = async (ctx) => {
   await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   if (fan.mode === "human") throw new HttpError(409, `This fan is with a person. Hand the chat back to ${AI_NAME} first.`);
   await store.scheduleReply(account.account_id, fan.fan_id, 0);
+  return { ok: true };
+};
+
+/** Jazz on or off for this one chat, and whether his replies there wait for a person (`sendMode`). On also works while the account's "Handle chats" is off; every other rule (draft mode, tips, big spenders) stays the same. */
+export const chatJazzHandler: Handler = async (ctx) => {
+  const { on, sendMode } = parseBody(z.object({ on: z.boolean(), sendMode: z.enum(["draft", "auto"]).optional() }), await ctx.json());
+  const account = await requireAccountAccess(ctx);
+  const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
+  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
+  const accountOn = account.ai_enabled === 1;
+  if (!on) {
+    await requirePermission(ctx.user.id, ["inbox.reply", "izzy.turn_off", "izzy.turn_on_escalated"]);
+    await setChatAi(account.account_id, fan.fan_id, false);
+    if (accountOn && fan.mode === "assistant") await setFanMode(account.account_id, fan.fan_id, "human", "taken over from dashboard");
+    if (fan.mode === "assistant" && (accountOn || fan.ai_on)) await recordEvent(account.user_id, ctx.user.id, "jazz.off", `turned ${AI_NAME} off for ${fan.nickname || fan.name || fan.username || fan.fan_id}`, { accountId: account.account_id, fanId: fan.fan_id });
+    return { ok: true };
+  }
+  if (!accountOn || sendMode) await requirePermission(ctx.user.id, "izzy.setup_settings"); // going past the account's off switch is a setting, not a hand-back
+  if (fan.mode === "human") await requirePermission(ctx.user.id, "izzy.turn_on_escalated");
+  if (!(await creatorEnabled(account.account_id))) throw new HttpError(409, `${AI_NAME} is switched off for this creator. Switch "${AI_NAME} on" on in the Creator tab first.`);
+  await requireWriter(account.user_id);
+  const current = fan.ai_mode ?? account.send_mode;
+  await assertMayStartAuto(ctx.user.id, { on: accountOn || !!fan.ai_on, mode: current }, { on: true, mode: sendMode ?? current });
+  if (!accountOn) await setChatAi(account.account_id, fan.fan_id, true);
+  if (fan.mode === "human") await setFanMode(account.account_id, fan.fan_id, "assistant", null);
+  if (sendMode) await setChatMode(account.account_id, fan.fan_id, sendMode === account.send_mode ? null : sendMode);
+  const wasOff = fan.mode === "human" || !(accountOn || fan.ai_on);
+  const waiting = (await store.outboxOfFan(account.account_id, fan.fan_id)).some((o) => o.status === "draft");
+  if (wasOff && !waiting) await store.scheduleReply(account.account_id, fan.fan_id, 0); // a fan who already waits is answered now, not after his next message
   return { ok: true };
 };
 

@@ -6,6 +6,9 @@ export type OutboxView = {
   source: string;
   status: string;
   error: string | null;
+  price: number | null;
+  media: string[] | null;
+  campaign: "bump" | "tip" | null;
 };
 
 export type UsageView = {

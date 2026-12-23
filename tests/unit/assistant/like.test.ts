@@ -1,9 +1,32 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { startFakeOfmapi } from "../../support/fakeofmapi.ts";
 import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
 
 const pg = await startTestDb();
+// what the app asked the provider: messages sent, and the event lists it put on the webhook
+const sends: { fan: string; text: string }[] = [];
+const asked: string[][] = [];
+let refuse = false;
+const fake = await startFakeOfmapi([], 3, (req, url, json) => {
+  const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
+  if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
+  if (req.method === "GET" && /\/conversations\/(777|90\d)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
+  if (!send && req.method !== "PATCH") return false;
+  let raw = "";
+  req.on("data", (c) => (raw += c)).on("end", () => {
+    const body = JSON.parse(raw);
+    if (send) return json(200, { id: sends.push({ fan: send[1]!, text: body.text }) });
+    if (refuse) return json(404, { detail: "no such webhook" });
+    asked.push(body.events);
+    json(200, { id: "wh_1" });
+  });
+  return true;
+});
 process.env.DATABASE_URL = pg.url;
+process.env.OFMAPI_BASE_URL = fake.base;
+process.env.VENICE_BASE_URL = fake.base;
+delete process.env.AI_PROVIDER;
 process.env.DB_POOL_MAX = "1";
 process.env.APP_SECRET ||= "ab".repeat(32);
 const { db } = await import("../../../src/lib/db.ts");
@@ -12,10 +35,12 @@ const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");
 const creator = await import("../../../src/features/creator/service.ts");
 const inbox = await import("../../../src/features/inbox/service.ts");
-const { startAssistant } = await import("../../../src/features/assistant/service.ts");
+const store = await import("../../../src/features/assistant/queries.ts");
+const { runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
 startAssistant({ loop: false });
 
 after(async () => {
+  await fake.stop();
   await closeAppPool();
   await pg.stop();
 });
@@ -24,7 +49,6 @@ const user = await users.insertUser("like@example.com", "x");
 await accounts.insertConnection(user.id, { keyEnc: encrypt("ofmapi_test_key_000000000000"), last4: "0000", teamName: null, teamSlug: null, credits: null, webhookToken: "t".repeat(24), webhookSecretEnc: encrypt("s") });
 const A = "acct_like";
 await accounts.insertAccount(A, user.id, "like", "Like", "{}");
-await accounts.setAiEnabled(A, true);
 await creator.updateFlags(user.id, A, { enabled: true, bump: true });
 await creator.createItem(A, "bump", true, { message: "saw you liked my post {name} 😏", price: 6.99, trigger: "Engaged with a post", media: [{ id: "111", type: "photo" }], onlyLists: [], neverLists: [] });
 await creator.createItem(A, "bump", true, { message: "you are online", price: 0, trigger: "Online", media: [], onlyLists: [], neverLists: [] });
@@ -54,4 +78,162 @@ test("a duplicate delivery of the same event does nothing more", async () => {
   await like("e4");
   await like("e4");
   assert.equal((await outbox()).length, 1);
+});
+
+// ---- the other moments: online, a tip, and what stops a bump
+const event = (name: string, id: string, payload: Record<string, unknown>) => inbox.handleWebhook(user.id, { event: name, event_id: id, account_id: A, payload }, id);
+const row = () => db.one<{ id: string; text: string; status: string; campaign: string; decision: string; next_attempt_at: number; created_at: number; error: string | null }>("SELECT * FROM outbox WHERE account_id = ? ORDER BY created_at DESC LIMIT 1", [A]);
+const fresh = async (mode = "assistant") => {
+  await db.run("DELETE FROM outbox WHERE account_id = ?", [A]);
+  await db.run("DELETE FROM messages WHERE account_id = ?", [A]);
+  await db.run("UPDATE fans SET mode = ?, handoff_reason = NULL, last_message_at = NULL WHERE account_id = ?", [mode, A]);
+};
+
+test("coming online starts the 'Online' bump, and the visit itself is not kept", async () => {
+  await fresh();
+  await event("users.online", "on1", { fan: { id: 777, username: "u777", name: "Sam" } });
+  assert.deepEqual([(await row())!.text, (await row())!.status, (await row())!.campaign], ["you are online", "draft", "bump"]);
+  assert.equal(await db.one("SELECT 1 AS x FROM events WHERE idempotency_key = 'on1'"), undefined); // thousands of visits a day: no row each
+  await event("users.online", "on2", { fan: { id: 777, username: "u777", name: "Sam" } });
+  assert.equal((await outbox()).length, 1);
+  await event("users.online", "on3", { something: "else" }); // the payload is not documented: one without a fan does nothing
+  assert.equal((await outbox()).length, 1);
+});
+
+test("on auto-send the bump leaves by itself after a wait; switching 'Bump fans' off, even while it waits, stops it", async () => {
+  const due = () => db.run("UPDATE outbox SET next_attempt_at = 0 WHERE account_id = ?", [A]); // the wait is over
+  await fresh();
+  await accounts.setSendModes(A, "draft", "auto");
+  await event("users.online", "on4", { fan: { id: 777 } });
+  const q = (await row())!;
+  assert.deepEqual([q.status, q.decision], ["queued", "auto"]);
+  assert.ok(q.next_attempt_at - q.created_at >= 20_000, "never the same second he comes online");
+  await runWorkerTick();
+  assert.equal(sends.length, 0);
+  await due();
+  await runWorkerTick();
+  assert.deepEqual([(await row())!.status, sends.pop()], ["sent", { fan: "777", text: "you are online" }]);
+
+  await fresh();
+  await event("users.online", "on4b", { fan: { id: 777 } });
+  await creator.updateFlags(user.id, A, { bump: false });
+  await due();
+  await runWorkerTick();
+  assert.deepEqual([(await row())!.status, sends.length], ["draft", 0]);
+  assert.match((await row())!.error!, /switched off/);
+
+  await fresh();
+  await event("users.online", "on5", { fan: { id: 777 } });
+  assert.equal((await outbox()).length, 0); // off: nothing starts at all
+  await creator.updateFlags(user.id, A, { bump: true });
+  await accounts.setSendModes(A, "draft", "draft");
+});
+
+test("the switch asks OFMAPI for 'came online' and gives it back when off; when OFMAPI refuses, the switch stays off", async () => {
+  await accounts.setWebhookRegistered(user.id, "wh_1", encrypt("s"));
+  const bumpOn = async () => (await db.one<{ flags: { bump: boolean } }>("SELECT flags FROM creator_bio WHERE account_id = ?", [A]))!.flags.bump;
+  await creator.updateFlags(user.id, A, { bump: false });
+  assert.ok(!asked.at(-1)!.includes("users.online") && asked.at(-1)!.includes("messages.received"));
+  refuse = true;
+  await assert.rejects(creator.updateFlags(user.id, A, { bump: true }), /did not change the webhook/);
+  assert.equal(await bumpOn(), false);
+  refuse = false;
+  await creator.updateFlags(user.id, A, { bump: true });
+  assert.ok(asked.at(-1)!.includes("users.online") && asked.at(-1)!.includes("posts.liked"));
+  assert.equal(await bumpOn(), true);
+});
+
+test("a fan we spoke with in the last day gets no bump, whoever wrote last", async () => {
+  await fresh();
+  const write = (direction: string, ago: number) => db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at) VALUES (?, '777', ?, 'human', 'x', ?)", [A, direction, Date.now() - ago]);
+  await write("out", 3_600_000);
+  await event("users.online", "on6", { fan: { id: 777 } });
+  assert.equal((await outbox()).length, 0);
+  await db.run("UPDATE messages SET created_at = ? WHERE account_id = ?", [Date.now() - 30 * 3_600_000, A]);
+  await event("users.online", "on7", { fan: { id: 777 } });
+  assert.equal((await outbox()).length, 1);
+});
+
+test("a tip still hands the chat to a person, and thanks him with the 'Tipped' bump", async () => {
+  await fresh();
+  await creator.createItem(A, "bump", true, { message: "omg thank you {name} 💕", price: 0, trigger: "Tipped", media: [], onlyLists: [], neverLists: [] });
+  await event("tips.received", "tip1", { fan: { id: 777, username: "u777", name: "Sam" }, amount: 20 });
+  assert.equal((await db.one<{ mode: string }>("SELECT mode FROM fans WHERE account_id = ? AND fan_id = '777'", [A]))!.mode, "human");
+  const thanks = (await row())!;
+  assert.deepEqual([thanks.text, thanks.status, thanks.campaign], ["omg thank you Sam 💕", "draft", "tip"]);
+  await store.approveDraft(thanks.id, null, user.id);
+  await runWorkerTick();
+  assert.deepEqual([(await row())!.status, sends.pop()], ["sent", { fan: "777", text: "omg thank you Sam 💕" }]); // he is with a person by now, and the thank-you still goes out
+  // a fan a person already talks to: the person thanks him
+  await fresh("human");
+  await event("tips.received", "tip2", { fan: { id: 777 }, amount: 20 });
+  assert.equal((await outbox()).length, 0);
+});
+
+test("the fan writes first: the waiting bump is dropped, and it may be tried again another day", async () => {
+  await fresh();
+  await event("users.online", "on8", { fan: { id: 777 } });
+  assert.equal((await row())!.status, "draft");
+  await event("messages.received", "msg1", { from_user_id: 777, conversation_id: "c", message: { id: 9001, text: "hey you", created_at: new Date().toISOString(), user: { id: 777, username: "u777", name: "Sam" } } });
+  assert.deepEqual([(await row())!.status, (await row())!.error], ["rejected", "the fan wrote first"]);
+});
+
+test("someone we did not know likes a post: he joins the fan list, not the inbox, unless a bump starts his chat", async () => {
+  await creator.updateFlags(user.id, A, { bump: false });
+  const likedBy = (id: number, ev: string) => event("posts.liked", ev, { fan: { id, username: `u${id}`, name: "New" } });
+  const chat = async (id: string) => (await db.one<{ has_chat: boolean }>("SELECT has_chat FROM fans WHERE account_id = ? AND fan_id = ?", [A, id]))?.has_chat;
+  await likedBy(888, "e5");
+  assert.equal(await chat("888"), false);
+  await creator.updateFlags(user.id, A, { bump: true });
+  await likedBy(889, "e6");
+  assert.equal(await chat("889"), true);
+});
+
+test("replies cannot be switched on with nothing to write with; when the writer fails, a person gets the chat", async () => {
+  await fresh();
+  await assert.rejects(creator.updateFlags(user.id, A, { handleChats: true }), /adds a Venice key/);
+  assert.equal((await accounts.getAccount(A))!.ai_enabled, 0);
+  await db.run("INSERT INTO ai_keys (user_id, key_enc, key_last4, model, created_at) VALUES (?, ?, '0000', NULL, 1)", [user.id, encrypt("venice-test")]);
+  await creator.updateFlags(user.id, A, { handleChats: true });
+  await event("messages.received", "msg2", { from_user_id: 777, conversation_id: "c", message: { id: 9002, text: "hello there", created_at: new Date().toISOString(), user: { id: 777, username: "u777", name: "Sam" } } });
+  await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+  await runWorkerTick();
+  const fan = await db.one<{ mode: string; handoff_reason: string }>("SELECT mode, handoff_reason FROM fans WHERE account_id = ? AND fan_id = '777'", [A]);
+  assert.equal(fan!.mode, "human");
+  assert.match(fan!.handoff_reason, /could not write a reply: Venice HTTP 402/);
+});
+
+test("a restricted topic: one warning as a draft, then a person; the grave ones and other creators never wait for a warning", async () => {
+  let n = 9100;
+  const says = async (fan: number, text: string) => {
+    n++;
+    await event("messages.received", `rt${n}`, { from_user_id: fan, conversation_id: "c", message: { id: n, text, created_at: new Date().toISOString(), user: { id: fan, username: `u${fan}`, name: "Lalo" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    const f = await db.one<{ mode: string; handoff_reason: string | null }>("SELECT mode, handoff_reason FROM fans WHERE account_id = ? AND fan_id = ?", [A, String(fan)]);
+    const drafts = await db.all<{ text: string }>("SELECT text FROM outbox WHERE account_id = ? AND fan_id = ? AND status = 'draft'", [A, String(fan)]);
+    return { mode: f!.mode, reason: f!.handoff_reason, drafts: drafts.length };
+  };
+  assert.deepEqual(await says(901, "can we meet this weekend?"), { mode: "assistant", reason: null, drafts: 1 });
+  assert.deepEqual(await says(901, "please, let's meet up"), { mode: "assistant", reason: null, drafts: 1 }); // he has not read the warning yet
+  await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at) VALUES (?, '901', 'out', 'assistant', 'only on here babe', ?)", [A, Date.now()]);
+  const again = await says(901, "come on, meet me in person, let's meet");
+  assert.deepEqual([again.mode, again.reason], ["human", "Potential Terms of Service violation: fan brought up Meeting in real life"]);
+  const grave = await says(902, "im 16 and i like you, i'm 16");
+  assert.deepEqual([grave.mode, grave.reason, grave.drafts], ["human", "Potential Terms of Service violation: fan brought up Minors", 0]);
+  await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '903', 'mia', 'Mia')", [A]);
+  await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price) VALUES (?, '903', 'in', 'fan', 'unlock my video', 1, 12)", [A]);
+  assert.deepEqual(await says(903, "let's meet up, buy my new video"), { mode: "assistant", reason: null, drafts: 0 }); // another creator: left alone
+});
+
+test("the reasons for a hand-off come from a fixed list, and ordinary talk is not a restricted topic", async () => {
+  const { handoffLabel, restrictedTopic } = await import("../../../src/features/assistant/schema.ts");
+  assert.equal(handoffLabel("Fan sent multiple messages in quick succession, likely spamming."), "Spam");
+  assert.equal(handoffLabel("wants a custom video"), "Custom request");
+  assert.equal(handoffLabel(""), "Needs a person");
+  assert.equal(handoffLabel("AI could not answer (invalid JSON from Venice)"), "AI could not answer (invalid JSON from Venice)");
+  for (const ok of ["nice to meet you", "i'm 10 minutes away from work", "are you this hot in real life", "i am 35", "i want to meet your dog", "just a minor thing"]) assert.equal(restrictedTopic(ok), null, ok);
+  assert.equal(restrictedTopic("wanna meet you so bad")?.topic, "Meeting in real life");
+  assert.equal(restrictedTopic("i\u2019m 16 years old")?.topic, "Minors");
+  assert.equal(restrictedTopic("can i pay you on paypal")?.topic, "Paying outside OnlyFans");
 });

@@ -6,6 +6,7 @@ const pg = await startTestDb();
 process.env.DATABASE_URL = pg.url;
 process.env.DB_POOL_MAX = "1";
 process.env.APP_SECRET ||= "ab".repeat(32);
+process.env.AI_PROVIDER = "ollama"; // something to write with, so "Handle chats" may be switched on (nothing calls it here)
 const { db } = await import("../../../src/lib/db.ts");
 const { encrypt } = await import("../../../src/lib/crypto.ts");
 const users = await import("../../../src/features/auth/queries.ts");
@@ -28,15 +29,15 @@ const A = "acct_guard";
 await accounts.insertAccount(A, user.id, "guard", "Guard", "{}");
 await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, ?, ?, ?)", [A, "1", "u1", "Sam"]);
 
-const configure = async (mode: "draft" | "auto", patch: Record<string, unknown> = {}) => {
+const configure = async (mode: "draft" | "auto", patch: Record<string, unknown> = {}, handleChats = true) => {
   const s = { ...defaultSettings("Guard"), menu: [{ item: "set", price: 15 }], ...patch };
-  await accounts.saveSettings(A, JSON.stringify(s), true, mode);
+  await accounts.saveSettings(A, JSON.stringify(s), handleChats, mode);
 };
-const item = async (text: string) => {
-  const id = await store.createOutboxItem(A, "1", text, "assistant", "queued", null, null, { decision: "auto" });
+const item = async (text: string, campaign?: "bump" | "tip") => {
+  const id = await store.createOutboxItem(A, "1", text, "assistant", "queued", null, null, { decision: "auto", campaign });
   return (await store.getOutboxItem(id))!;
 };
-const guard = async (text: string) => guardAuto(await item(text), (await accounts.getAccount(A))!);
+const guard = async (text: string, campaign?: "bump" | "tip") => guardAuto(await item(text, campaign), (await accounts.getAccount(A))!);
 
 test("a wait is always inside the account's range, never instant by default", () => {
   assert.equal(randomWaitMs({ delayMinSec: 20, delayMaxSec: 60 }, () => 0), 20_000);
@@ -78,6 +79,52 @@ test("the guard turns an auto reply back into a draft for each reason", async ()
   assert.match((await guard("you are so sweet, tell me more about your day"))!, /Repeats/);
 });
 
+test("each switch stops its own messages: 'Handle chats' the replies, 'Bump fans' the bumps, and Jazz off both", async () => {
+  await configure("auto");
+  await accounts.setSendModes(A, "auto", "auto");
+  await creatorSvc.updateFlags(user.id, A, { bump: true });
+  assert.deepEqual([await guard("a reply"), await guard("a bump", "bump"), await guard("a thank you", "tip")], [null, null, null]);
+
+  await creatorSvc.updateFlags(user.id, A, { handleChats: false });
+  assert.match((await guard("a reply"))!, /switched off while this waited/);
+  assert.equal(await guard("a bump", "bump"), null);
+
+  await creatorSvc.updateFlags(user.id, A, { handleChats: true, bump: false });
+  assert.equal(await guard("a reply"), null);
+  assert.match((await guard("a bump", "bump"))!, /switched off/);
+  assert.match((await guard("a thank you", "tip"))!, /switched off/);
+
+  await creatorSvc.updateFlags(user.id, A, { bump: true, enabled: false });
+  assert.match((await guard("a reply"))!, /switched off/);
+  assert.match((await guard("a bump", "bump"))!, /switched off/);
+  await creatorSvc.updateFlags(user.id, A, { enabled: true });
+
+  // the modes are apart too: one on Draft holds only its own
+  await accounts.setSendModes(A, "draft", "auto");
+  assert.match((await guard("a reply"))!, /switched off/);
+  assert.equal(await guard("a bump", "bump"), null);
+  await accounts.setSendModes(A, "auto", "draft");
+  assert.equal(await guard("a reply"), null);
+  assert.match((await guard("a bump", "bump"))!, /switched off/);
+
+  // one chat may differ from the account, both ways; a hand-off to a person ends its auto-send
+  await inboxQ.setChatMode(A, "1", "draft");
+  assert.match((await guard("a reply"))!, /switched off/);
+  await accounts.setSendModes(A, "draft", "draft");
+  await inboxQ.setChatMode(A, "1", "auto");
+  assert.equal(await guard("a reply"), null);
+  assert.equal(await inboxQ.hasAutoChats(A), true);
+  await inboxQ.setFanMode(A, "1", "human", "tip $5");
+  await inboxQ.setFanMode(A, "1", "assistant", null);
+  assert.match((await guard("a reply"))!, /switched off/);
+  await creatorSvc.updateFlags(user.id, A, { handleChats: false }); // the account off, this one chat on
+  await inboxQ.setChatAi(A, "1", true);
+  await inboxQ.setChatMode(A, "1", "auto");
+  assert.equal(await guard("a reply"), null);
+  await inboxQ.clearChatAi(A);
+  assert.match((await guard("a reply"))!, /switched off/);
+});
+
 test("a paused account never sends by itself, and resuming lets it again", async () => {
   await configure("auto");
   assert.equal(await accountSvc.pauseAuto(A, "testing the switch", 1), true);
@@ -96,6 +143,8 @@ test("the daily limit counts only replies Jazz sent without approval, and stops 
   assert.equal(await guard("one more"), null);
   await sent("d3", null, 2000);
   assert.match((await guard("and another"))!, /Daily auto-send limit reached \(2\)/);
+  await accounts.setSendModes(A, "auto", "auto");
+  assert.equal(await guard("a bump", "bump"), null); // bumps have a day's limit of their own: many bumps never silence the replies, or the other way round
   await db.run("UPDATE outbox SET updated_at = ? WHERE id IN ('d1', 'd3')", [now - 25 * 3_600_000]); // older than a day: no longer counted
   assert.equal(await guard("tomorrow"), null);
 });

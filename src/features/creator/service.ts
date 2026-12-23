@@ -1,16 +1,17 @@
 import "server-only";
 import crypto from "node:crypto";
 import { singleton } from "../../lib/singleton.ts";
+import { bus } from "../../lib/events.ts";
 import { HttpError, must } from "../../lib/http.ts";
 import { setAiEnabled } from "../accounts/queries.ts";
-import { apiFor, requireConnection } from "../accounts/service.ts";
+import { apiFor, requireWriter, setOnlineEvents } from "../accounts/service.ts";
 import { rateLimit } from "../auth/service.ts";
 import * as q from "./queries.ts";
 import { getAccount } from "../accounts/queries.ts";
 import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
-import { asksForStory, BUMP_TRIGGERS, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type BioValues } from "./schema.ts";
+import { asksForStory, BUMP_TRIGGERS, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type Advanced, type BioValues } from "./schema.ts";
 import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
 
 // ---- bio, train and flags
@@ -21,6 +22,11 @@ export async function creatorOf(accountId: string): Promise<CreatorView> {
 /** The master switch on the Creator tab. Off = the assistant writes nothing for this account (default: on). */
 export async function creatorEnabled(accountId: string): Promise<boolean> {
   return (await q.bioRowOf(accountId)).flags.enabled;
+}
+/** "Bump fans" is on, and so is the master switch. */
+export async function bumpEnabled(accountId: string): Promise<boolean> {
+  const { flags } = await q.bioRowOf(accountId);
+  return flags.enabled && flags.bump;
 }
 export const updateAdvanced = (accountId: string, raw: unknown) => q.saveAdvanced(accountId, cleanAdvanced(raw));
 export async function updateTargeting(accountId: string, patch: { chats?: unknown; bump?: unknown }): Promise<void> {
@@ -53,11 +59,16 @@ export async function copyFrom(what: "bio" | "train", toAccountId: string, fromA
 
 export async function updateFlags(ownerUserId: number, accountId: string, patch: { enabled?: boolean; bump?: boolean; handleChats?: boolean }): Promise<void> {
   if (patch.handleChats !== undefined) {
-    if (patch.handleChats) await requireConnection(ownerUserId); // same rule as the Assistant settings: AI needs a connection
+    if (patch.handleChats) await requireWriter(ownerUserId); // same rule as the settings form on the Jazz tab
     await setAiEnabled(accountId, patch.handleChats);
+    if (!patch.handleChats) await bus.emit("ai:off", accountId);
   }
   const { flags } = await q.bioRowOf(accountId);
-  await q.saveFlags(accountId, { enabled: patch.enabled ?? flags.enabled, bump: patch.bump ?? flags.bump });
+  const next = { enabled: patch.enabled ?? flags.enabled, bump: patch.bump ?? flags.bump };
+  const was = flags.enabled && flags.bump, is = next.enabled && next.bump;
+  if (is && !was) await setOnlineEvents(ownerUserId, true); // first: if OFMAPI refuses, the switch stays off and the screen says why
+  await q.saveFlags(accountId, next);
+  if (was && !is && !(await q.bumpAccountIds(ownerUserId)).length) await setOnlineEvents(ownerUserId, false).catch(() => {}); // events nobody listens to do no harm
 }
 
 // ---- items
@@ -370,42 +381,19 @@ export async function previewFans(accountId: string, rules: unknown, search: str
   };
 }
 
-// ---- bump on a post like
-/**
- * The bump message to draft for a fan who just liked a post, or null (switched off, a person has the chat, messaged recently, no live bump fits, all already sent).
- * shortcut: the "Exclude fans from Bump" new/old-fan rules are not applied here, only the fan lists; it is only ever a draft a person approves.
- */
-/** The live bump of this trigger that fits the fan (lists, not sent to him before), with his name filled in. */
-async function bumpFor(accountId: string, c: Awaited<ReturnType<typeof creatorOf>>, fan: Fan, trigger: (typeof BUMP_TRIGGERS)[number], sentTexts: string[]) {
-  const lists = await q.listIdsOf(accountId, fan.fan_id);
-  if (c.targeting.bump.excludeLists.some((id) => lists.includes(id))) return null;
-  const name = fan.name?.trim() || "babe";
-  const fits = (await itemsOf(accountId, "bump")).filter((b) => b.live && b.data.trigger === trigger && !b.data.neverLists.some((id) => lists.includes(id)) && (!b.data.onlyLists.length || b.data.onlyLists.some((id) => lists.includes(id))));
-  const pick = fits.map((b) => ({ text: b.data.message.replace(/\{name\}/g, name), price: b.data.price, media: b.data.media.map((m) => m.id) })).find((b) => !sentTexts.includes(b.text));
-  return pick ?? null;
-}
+// ---- bumps: saved messages that start by themselves when a fan does something or his chat goes quiet
+export type BumpTrigger = (typeof BUMP_TRIGGERS)[number];
+/** The switch of each trigger in Advanced Settings ("Gone quiet" has none: the message itself is live or not). */
+const TRIGGER_SWITCH: Partial<Record<BumpTrigger, keyof Advanced["triggers"]>> = { Online: "online", Tipped: "purchase", "Engaged with a post": "engage" };
 
-/** A fan liked a post: the "Engaged with a post" bump, unless he was messaged lately. */
-export async function engageBump(accountId: string, fan: Fan, lastOutAt: number, sentTexts: string[], now = Date.now()): Promise<{ text: string; price: number; media: string[] } | null> {
-  const c = await creatorOf(accountId);
-  if (!c.flags.enabled || !c.flags.bump || !c.advanced.triggers.engage) return null;
-  const recent = Math.max(fan.last_message_at ?? 0, lastOutAt);
-  if (recent && now - recent < c.advanced.noBumpHours * 3_600_000) return null;
-  return bumpFor(accountId, c, fan, "Engaged with a post", sentTexts);
-}
-
-/** What the "Gone quiet" bump needs to know about an account: null when it is off or the account has no such bump, else how long a fan stays quiet and how long to wait between two bumps. */
-export async function quietBumpRules(accountId: string): Promise<{ gapMs: number; cooldownMs: number } | null> {
-  const c = await creatorOf(accountId);
-  if (!c.flags.enabled || !c.flags.bump) return null;
-  if (!(await itemsOf(accountId, "bump")).some((b) => b.live && b.data.trigger === "Gone quiet")) return null;
-  return { gapMs: c.advanced.noBumpHours * 3_600_000, cooldownMs: c.advanced.bumpCooldownDays * 24 * 3_600_000 };
-}
-
-/** The "Gone quiet" bump for a fan whose chat has been still for the account's gap (the caller picks the fans and keeps the cooldown). */
-export async function quietBump(accountId: string, fan: Fan, sentTexts: string[], now = Date.now()): Promise<{ text: string; price: number; media: string[] } | null> {
-  const c = await creatorOf(accountId);
-  if (!c.flags.enabled || !c.flags.bump) return null;
-  if (!fan.last_message_at || now - fan.last_message_at < c.advanced.noBumpHours * 3_600_000) return null;
-  return bumpFor(accountId, c, fan, "Gone quiet", sentTexts);
+/** The live bumps of one trigger and the account's rules for who may get one, or null when none may start (a switch is off, or there is no such bump). */
+export async function bumpsOf(accountId: string, trigger: BumpTrigger) {
+  const row = await q.bioRowOf(accountId);
+  const adv = cleanAdvanced(row.advanced);
+  const own = TRIGGER_SWITCH[trigger];
+  if (!row.flags.enabled || !row.flags.bump || (own && !adv.triggers[own])) return null;
+  const bumps = (await itemsOf(accountId, "bump")).filter((b) => b.live && b.data.trigger === trigger).map((b) => b.data);
+  if (!bumps.length) return null;
+  const { newFans, oldFans, excludeLists } = cleanTargeting(row.targeting).bump;
+  return { bumps, rules: { gapMs: adv.noBumpHours * 3_600_000, cooldownMs: adv.bumpCooldownDays * 24 * 3_600_000, minDays: newFans.on ? newFans.days : null, maxDays: oldFans.on ? oldFans.days : null, excludeLists } };
 }

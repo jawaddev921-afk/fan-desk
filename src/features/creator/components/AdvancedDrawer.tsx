@@ -44,7 +44,7 @@ export function AdvancedDrawer({ accountId, name, value, nicknames, changed, onC
 
   return (
     <Modal size="drawer" title="Advanced Settings" onClose={onClose} footer={<><button type="button" onClick={onClose}>Cancel</button><button type="button" className="primary" onClick={() => void save()}>Save</button></>}>
-      <div className="note">These settings control all of {name}&apos;s features, including Bump Fans and Handle Chats with AI.</div>
+      <div className="note">Real chats follow the bump rules below: messaged recently, days between bumps, and which fan actions start one. The other settings only change Try {name} for now.</div>
 
       <Row title="Message Delay" side={
         <Card><Head title="Set Message Delay" on={a.delay.on} onChange={(on) => setA({ ...a, delay: { ...a.delay, on } })}>Each interaction will get a random delay from the range below.</Head>
@@ -77,7 +77,7 @@ export function AdvancedDrawer({ accountId, name, value, nicknames, changed, onC
         <Card><Head title={`After a tip or a purchase`}>Choose who carries on once a fan pays. With {name} on, a tip or purchase starts the "Tipped" bump or your tip scripts, and {name} thanks the fan and offers something DIFFERENT each time. Otherwise a person takes the chat.</Head>
           <div className="rule-head"><span>Keep {name} on after a payment</span><Toggle label="Keep Jazz on after a payment" checked={a.afterPayment === "jazz"} onChange={(on) => setA({ ...a, afterPayment: on ? "jazz" : "person" })} /></div></Card>
         <Card><Head title={`Choose which fan actions trigger ${name} to send a bump message`} />
-          {([["online", "Fan comes online"], ["purchase", "Fan purchases content or sends a tip"], ["engage", "Fan likes or comments on a post"]] as const).map(([k, text]) => (
+          {([["online", "Fan comes online"], ["purchase", "Fan purchases content or sends a tip"], ["engage", "Fan likes a post"]] as const).map(([k, text]) => (
             <div key={k} className="rule-head"><span>{text}</span><Toggle label={text} checked={a.triggers[k]} onChange={(on) => setA({ ...a, triggers: { ...a.triggers, [k]: on } })} /></div>
           ))}</Card>
       </>} />

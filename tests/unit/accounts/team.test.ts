@@ -171,6 +171,19 @@ test("auto-send is its own permission: a Supervisor can turn it on and resume it
   await handlers.autoPauseHandler(ctx(sv, { paused: false }));
   assert.equal((await q.getAccount(A5))?.auto_paused_at ?? null, null);
 
+  // the two switches on the Creator tab follow the same rule: choosing auto-send, or switching on what already stands on auto-send, starts it
+  const { flagsHandler } = await import("../../../src/features/creator/handlers.ts");
+  const bump = async () => (await db.one<{ flags: { bump: boolean } }>("SELECT flags FROM creator_bio WHERE account_id = ?", [A5]))?.flags.bump ?? false;
+  await assert.rejects(async () => flagsHandler(ctx(am, { bumpMode: "auto" })), /permission to start auto-send/);
+  await flagsHandler(ctx(sv, { bumpMode: "auto" }));
+  await assert.rejects(async () => flagsHandler(ctx(am, { bump: true })), /permission to start auto-send/);
+  assert.equal(await bump(), false);
+  await flagsHandler(ctx(sv, { bump: true }));
+  await flagsHandler(ctx(am, { bump: false })); // stopping is always allowed
+  assert.equal(await bump(), false);
+  await flagsHandler(ctx(am, { bump: true, bumpMode: "draft" })); // on Draft she may
+  assert.deepEqual([await bump(), (await q.getAccount(A5))?.bump_mode], [true, "draft"]);
+
   // a Supervisor made before the permission existed gets it from the migration, and the built-in lists agree
   const roles = await q.rolesOf(owner);
   assert.ok(roles.find((r) => r.name === "Supervisor")?.permissions.includes("izzy.enable_auto"));
@@ -409,6 +422,7 @@ test("a chatter hears about and opens media of their own chats only; the owner o
   for (const [fan, holder] of [["7001", u], ["7002", null]] as const) {
     await db.run("INSERT INTO fans (account_id, fan_id, name, last_message_at, assigned_user_id, subscribed_at, mode, handoff_reason) VALUES (?, ?, ?, 1000, ?, ?, 'human', 'Tip')", [A20, fan, `Fan ${fan}`, holder, Date.now()]);
     await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, price, opened, created_at) VALUES (?, ?, 'out', 'human', 'set', 20, true, 1000)", [A20, fan]);
+    await svc.recordEvent(owner, null, "fan.escalated", `Fan ${fan}: Custom request`, { accountId: A20, fanId: fan });
   }
   const ctx = (userId: number, url = "http://x/") => ({ user: { id: userId, email: "", name: null }, params: { accountId: A20 }, url: new URL(url) }) as never;
   const heard = async (userId: number) => [...new Set(((await inboxH.notificationsHandler(ctx(userId))) as { fanId: string }[]).map((n) => n.fanId))].sort();

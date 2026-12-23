@@ -443,6 +443,10 @@ test.describe("permission enforcement on the API", () => {
     expect(renamed.me.accounts.find((a) => a.accountId === A1)?.settings.name).toBe("Sara Updated");
     const on = (await ok("PUT", `/api/accounts/${A1}`, settingsBody({ name: "Sara Updated", ai_enabled: true }))) as unknown as { me: Me };
     expect(on.me.accounts.find((a) => a.accountId === A1)?.aiEnabled).toBe(true);
+    // auto-send is a permission of its own, on top of the settings
+    await denyPerm("PUT", `/api/accounts/${A1}`, settingsBody({ name: "Sara Updated", ai_enabled: true, send_mode: "auto" }));
+    await denyPerm("PUT", `/api/accounts/${A1}/creator/flags`, { bumpMode: "auto" });
+    await setPermissions(owner, mid, ["inbox.view", "izzy.setup_settings", "izzy.enable_auto"]);
     const auto = (await ok("PUT", `/api/accounts/${A1}`, settingsBody({ name: "Sara Updated", ai_enabled: true, send_mode: "auto" }))) as unknown as { me: Me };
     expect(auto.me.accounts.find((a) => a.accountId === A1)?.sendMode).toBe("auto");
     await denyPerm("PUT", `/api/accounts/${A1}`, settingsBody({ name: "Sara Updated", ai_enabled: false, send_mode: "auto" }));

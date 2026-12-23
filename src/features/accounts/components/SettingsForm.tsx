@@ -66,7 +66,7 @@ function Fields({ account }: { account: AccountView }) {
         {can(me, "izzy.enable_auto") ? <button type="button" onClick={() => void setPaused(false)}>Resume auto-send</button> : <span className="muted">Only a Supervisor or the owner can resume it.</span>}
       </div>
     )}
-    {!account.autoPaused && account.sendMode === "auto" && can(me, "izzy.turn_off") && (
+    {!account.autoPaused && (account.sendMode === "auto" || account.bumpMode === "auto" || account.counts.autoChats > 0) && can(me, "izzy.turn_off") && (
       <div className="note">Auto-send is on. <button type="button" onClick={() => void setPaused(true)}>Pause auto-send</button></div>
     )}
     <form id="settingsForm" className="card" onSubmit={onSubmit}>
@@ -97,7 +97,7 @@ function Fields({ account }: { account: AccountView }) {
       <input id="f-threshold" type="number" min="0" step="1" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
 
       <h3>Auto-send limits</h3>
-      <p className="muted">Only used when replies are sent without approval. Jazz never replies at once: it waits a random time inside this range.</p>
+      <p className="muted">Used when replies or bumps go out without approval. {AI_NAME} never sends at once: it waits a random time inside this range.</p>
       <div className="two">
         <div>
           <label htmlFor="f-dmin">Shortest wait (seconds)</label>
@@ -110,7 +110,7 @@ function Fields({ account }: { account: AccountView }) {
       </div>
       <div className="two">
         <div>
-          <label htmlFor="f-pday">Most auto replies a day</label>
+          <label htmlFor="f-pday">Most auto replies a day (and as many bumps)</label>
           <input id="f-pday" type="number" min="1" max="5000" value={perDay} onChange={(e) => setPerDay(e.target.value)} />
         </div>
         <div>

@@ -5,7 +5,7 @@ import { takesChats, TEAM_PERMISSIONS, type AccountView, type MeView } from "@/f
 import { IMPORT_DAILY_CALLS, parseSettings } from "@/features/accounts/schema.ts";
 import { aiKeyInfo, assertOwnChat, ownChatsOnly, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
 import { outboxOfFan, pendingByFan, pendingCount } from "@/features/assistant/queries.ts";
-import { FAN_SORTS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, listFans, recentMessages, spendTopPercent } from "@/features/inbox/queries.ts";
+import { FAN_SORTS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, isCreatorChat, listFans, recentMessages, spendTopPercent } from "@/features/inbox/queries.ts";
 import { userNames } from "@/features/auth/queries.ts";
 import { requireFanId } from "@/features/inbox/service.ts";
 import { itemsOf } from "@/features/creator/service.ts";
@@ -27,6 +27,7 @@ async function publicAccount(a: Account): Promise<AccountView> {
     aiEnabled: a.ai_enabled === 1,
     hasAvatar: isAvatarUrl(a.avatar_url),
     sendMode: a.send_mode,
+    bumpMode: a.bump_mode,
     autoPaused: a.auto_paused_at ? { at: Number(a.auto_paused_at), reason: a.auto_pause_reason ?? "", bySystem: a.auto_paused_by === null } : null,
     note: a.note,
     settings: parseSettings(a.settings),
@@ -83,7 +84,7 @@ export const fansHandler: Handler = async (ctx): Promise<FanRow[]> => {
   const assignedToRaw = q.get("assignedTo");
   const assignedTo = assignedToRaw && Number.isFinite(Number(assignedToRaw)) ? Number(assignedToRaw) : undefined;
   const restricted = (await ownChatsOnly(ctx.user.id)) !== null;
-  return (await listFans(account.account_id, { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", sort: FAN_SORTS.find((k) => k === q.get("sort")), unreadFirst: q.get("unreadFirst") === "1", assigned: restricted ? "me" : assigned, assignedTo: (restricted || assigned === "me") ? ctx.user.id : assignedTo })).map((f) => ({ ...f, pending: pending.get(f.fan_id) ?? 0 }));
+  return (await listFans(account.account_id, { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", sort: FAN_SORTS.find((k) => k === q.get("sort")), unreadFirst: q.get("unreadFirst") === "1", only: q.get("review") === "1" ? [...pending.keys()] : undefined, assigned: restricted ? "me" : assigned, assignedTo: (restricted || assigned === "me") ? ctx.user.id : assignedTo })).map((f) => ({ ...f, pending: pending.get(f.fan_id) ?? 0 }));
 };
 
 export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
@@ -93,7 +94,11 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const outbox = await outboxOfFan(account.account_id, fan.fan_id);
   const approver = new Map(outbox.filter((o) => o.of_message_id && o.approved_by).map((o) => [o.of_message_id!, o.approved_by!]));
   const names = await userNames([...new Set(approver.values())]);
-  const messages = (await recentMessages(account.account_id, fan.fan_id, 200)).map(({ of_id, ...m }) => ({ ...m, sentBy: (of_id && names.get(approver.get(of_id) ?? -1)) || null, media: m.media.map(({ url, ...rest }) => ({ ...rest, viewable: url != null && !rest.gone })) }));
+  const fromCreator = await isCreatorChat(account.account_id, fan.fan_id);
+  const messages = (await recentMessages(account.account_id, fan.fan_id, 200)).map(({ of_id, ...m }) => {
+    const hide = fromCreator && m.direction === "in";
+    return { ...m, sentBy: (of_id && names.get(approver.get(of_id) ?? -1)) || null, hiddenMedia: hide ? m.media.length : 0, media: hide ? [] : m.media.map(({ url, ...rest }) => ({ ...rest, viewable: url != null && !rest.gone })) };
+  });
   const assignees = (await membersOf(account.user_id))
     .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email }));

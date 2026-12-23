@@ -17,7 +17,7 @@ export default function AssistantPage() {
       <FlashNote />
       <ImportCard />
       <AiEngineCard />
-      <div className="note">{AI_NAME} writes drafts in the creator&apos;s voice; a person approves each one before it is sent. When a fan tips, buys, or asks whether they are talking to a bot, the chat is handed to a human.</div>
+      <div className="note">{AI_NAME} writes drafts in the creator&apos;s voice; a person approves each one before it is sent, unless auto-send is on. When a fan tips, buys, or asks whether they are talking to a bot, the chat is handed to a human.</div>
       <SettingsForm />
       <div className="mt14"><EscalationCard /></div>
       <div className="mt14"><ShadowCard /></div>

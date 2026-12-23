@@ -1,11 +1,12 @@
 // Account endpoints: plain functions (ctx) => data. src/app/api/**/route.ts wires them to URLs.
 import "server-only";
 import { z } from "zod";
+import { bus } from "../../lib/events.ts";
 import { HttpError, parseBody, type Handler } from "../../lib/http.ts";
 import { rateLimit } from "../auth/service.ts";
 import { createGroup, deleteGroup, groupsOf, membersOf, removedMembersOf, renameGroup, rolesOf, saveSettings, setGroupMembers, setGroupWeights } from "./queries.ts";
 import { AccountPatchSchema, JoinTeamBody, parseSettings, MemberPatchBody, RoleBody, RolePatchBody, SaveAiKeyBody, SaveKeyBody } from "./schema.ts";
-import { createTeamRole, deleteTeamRole, disconnect, hidePay, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, updateTeamRole } from "./service.ts";
+import { assertMayStartAuto, createTeamRole, deleteTeamRole, disconnect, hidePay, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, requireWriter, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, updateTeamRole } from "./service.ts";
 
 const TEAM_MANAGE = ["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"] as const;
 
@@ -41,11 +42,12 @@ export const updateAccountHandler: Handler = async (ctx) => {
   const turningOn = ai_enabled && !account.ai_enabled;
   const modeChanged = send_mode !== account.send_mode;
   if (settingsChanged || modeChanged || turningOn) await requirePermission(ctx.user.id, "izzy.setup_settings");
-  if (send_mode === "auto" && account.send_mode !== "auto") await requirePermission(ctx.user.id, "izzy.enable_auto"); // auto-send is its own decision: only Supervisor and Owner by default
+  await assertMayStartAuto(ctx.user.id, { on: !!account.ai_enabled, mode: account.send_mode }, { on: ai_enabled, mode: send_mode });
   if (turningOff) await requirePermission(ctx.user.id, "izzy.turn_off");
   if (!settingsChanged && !modeChanged && !turningOn && !turningOff) await requirePermission(ctx.user.id, ["izzy.setup_settings", "izzy.turn_off"]);
-  if (ai_enabled) await requireConnection(account.user_id);
+  if (ai_enabled) await (turningOn ? requireWriter : requireConnection)(account.user_id);
   await saveSettings(account.account_id, JSON.stringify(settings), ai_enabled, send_mode);
+  if (turningOff) await bus.emit("ai:off", account.account_id);
   return { ok: true };
 };
 

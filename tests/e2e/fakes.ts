@@ -29,6 +29,7 @@ export const ofmapi = await startFakeOfmapi([0, 3], 1, (req, url, json) => {
     withBody((body) => { webhookCalls.push({ method: "POST", body }); json(201, { id: "wh_1", secret: HOOK_SECRET }); });
     return true;
   }
+  if (req.method === "PATCH" && url.pathname === "/v1/webhooks/wh_1") return withBody((body) => { webhookCalls.push({ method: "PATCH", body }); json(200, { id: "wh_1" }); }), true;
   if (req.method === "DELETE" && url.pathname === "/v1/webhooks/wh_1") return webhookCalls.push({ method: "DELETE" }), json(200, {}), true;
   const send = /^\/v1\/accounts\/(\w+)\/conversations\/(\d+)\/messages$/.exec(url.pathname);
   if (send && req.method === "POST") {

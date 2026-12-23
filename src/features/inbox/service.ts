@@ -3,14 +3,15 @@ import "server-only";
 import { bus } from "../../lib/events.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { HttpError } from "../../lib/http.ts";
-import { apiFor, pauseAuto, recordEvent } from "../accounts/service.ts";
+import { apiFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
 import { apiMessage } from "../../lib/integrations/ofmapi.ts";
 import { claimPayments, deleteOldAlerts, claimPolls, claimRosters, claimRunningSyncs, getAccount, recordPaymentError, recordRosterError, recordSyncError, savePaymentProgress, startDuePayments, requestPoll, saveRosterProgress, saveSyncProgress, setAccountNote, startAccountSync, startDueRosters, startRoster, pauseImport, resumeImport, type Account } from "../accounts/queries.ts";
+import { AI_NAME } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
 import { readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -70,10 +71,12 @@ async function importHistoryMessage(
 
 /** A tip or PPV purchase: the fan is paying, so a human takes over. */
 async function recordPayment(account: Account, fanId: string, kind: "tip" | "PPV purchase", amount: number): Promise<void> {
+  const before = await getFan(account.account_id, fanId);
   await markPaid(account.account_id, fanId);
   await addMessage(account.account_id, fanId, "in", "system", `[${kind} $${amount}]`);
   await setFanMode(account.account_id, fanId, "human", `${kind} $${amount}`);
   await rescore(account.account_id, fanId);
+  if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId); // the "Tipped" bump; a person who already had the chat thanks him
 }
 
 
@@ -510,6 +513,7 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
   };
   let { msg, item } = await find();
   if (!msg || !item?.url || item.locked || item.gone) return null; // not ours, unknown, paid and locked, or removed by the sender
+  if (msg.direction === "in" && (await isCreatorChat(account.account_id, msg.fan_id))) return null; // another creator's content is never shown
   let res = await api.download(item.url);
   if (res && (res.status === 410 || res.status === 403 || res.status === 404)) {
     await res.arrayBuffer().catch(() => {});
@@ -594,7 +598,8 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
 
   const account = await getAccount(accountId);
   if (!account || account.user_id !== userId) return; // tenant isolation: ignore other people's accounts
-  if (!(await markSeen(userId, idempotencyKey ?? body?.event_id, event))) return;
+  // "Came online" is one event per visit of every fan: too many ids to store for 30 days, and a repeat does no harm (a fan is not bumped twice).
+  if (event !== "users.online" && !(await markSeen(userId, idempotencyKey ?? body?.event_id, event))) return;
 
   switch (event) {
     case "messages.received": {
@@ -642,7 +647,7 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
 
     case "accounts.session_expired":
       await setAccountNote(accountId, "OnlyFans reported: session expired. Reconnect this account in OFMAPI.");
-      if (account.send_mode === "auto") await pauseAuto(accountId, "OnlyFans reported the session expired. Reconnect the account, then resume.", null);
+      if (sendsAlone(account) || (await hasAutoChats(accountId))) await pauseAuto(accountId, "OnlyFans reported the session expired. Reconnect the account, then resume.", null);
       await recordEvent(account.user_id, null, "account.session_expired", "OnlyFans session expired: reconnect this account in OFMAPI", { accountId, severity: "critical" });
       break;
 
@@ -652,8 +657,19 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
       const who = p.fan ?? p.user ?? p.liked_by ?? {};
       const fanId = who.id ?? p.user_id ?? p.from_user_id;
       if (!isFanId(fanId)) break;
-      await upsertFan(accountId, String(fanId), { username: who.username, name: who.name });
+      // A fan we do not know yet joins the roster, not the inbox: a like is not a chat.
+      if (!(await getFan(accountId, String(fanId)))) await upsertRoster(accountId, [{ id: String(fanId), username: who.username ?? null, name: who.name ?? null, avatar: null, subscribedAt: null, expiresAt: null }]);
       await bus.emit("fan:liked", accountId, String(fanId));
+      break;
+    }
+
+    case "users.online": {
+      // shortcut: the payload is not documented, so one per server process is logged until its fields are confirmed on a real delivery.
+      const shape = singleton("online-payload", () => ({ logged: false }));
+      if (!shape.logged) console.info("webhook users.online", JSON.stringify(p).slice(0, 1500));
+      shape.logged = true;
+      const fanId = p.fan?.id ?? p.user?.id ?? p.user_id ?? p.from_user_id ?? p.id;
+      if (isFanId(fanId)) await bus.emit("fan:online", accountId, String(fanId));
       break;
     }
 
@@ -689,9 +705,9 @@ export function requireFanId(raw: string | undefined): string {
 // ---- the bell: what happened in this account
 const NEW_SUBSCRIBER_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Sales and tips, new subscribers and the chats a person took over, newest first. */
+/** Sales and tips, new subscribers, and what happened to the chats (escalated, warned, Jazz switched off by someone), newest first. */
 export async function notificationsOf(accountId: string, holderId: number | null = null): Promise<NotificationView[]> {
-  const { paid, subs, handed } = await notificationRows(accountId, holderId);
+  const { paid, subs, events } = await notificationRows(accountId, holderId);
   const out: NotificationView[] = [];
   for (const p of paid) {
     const note = readMessage(p.text);
@@ -699,6 +715,11 @@ export async function notificationsOf(accountId: string, holderId: number | null
     else if (note.kind === "tip" && note.amount != null) out.push({ id: `m${p.id}`, kind: "tip", title: `$${note.amount.toFixed(0)} Tip`, line: `${p.who} paid $${note.amount.toFixed(2)}`, at: p.at, fanId: p.fan_id, name: p.who });
   }
   for (const s of subs) if (Date.now() - s.at < NEW_SUBSCRIBER_MS) out.push({ id: `s${s.fan_id}`, kind: "subscriber", title: "New subscriber", line: `${s.who} just subscribed`, at: s.at, fanId: s.fan_id, name: s.who });
-  for (const h of handed) out.push({ id: `h${h.fan_id}`, kind: "escalation", title: `${h.who} handed to a person`, line: h.reason, at: h.at, fanId: h.fan_id, name: h.who });
+  for (const e of events) {
+    const reason = e.detail.slice(e.detail.indexOf(": ") + 2); // "<fan>: <reason>"
+    const title = e.action === "fan.escalated" ? `${AI_NAME} escalated the chat with ${e.who}` : e.action === "fan.warned" ? `${AI_NAME} warned ${e.who} off a restricted topic - warning 1 of 1` : `${e.actor ?? "Someone"} ${e.detail}`;
+    const line = e.action === "fan.escalated" || e.action === "fan.warned" ? reason.replace(/^Targeting: time waster.*/, "Fan is a time-waster").replace(/^Targeting: /, "") : "";
+    out.push({ id: `e${e.id}`, kind: "escalation", title, line, at: e.at, fanId: e.fan_id, name: e.who });
+  }
   return out.sort((a, b) => b.at - a.at).slice(0, 150);
 }

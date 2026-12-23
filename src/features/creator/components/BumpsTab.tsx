@@ -35,7 +35,7 @@ export function BumpsTab({ accountId, changed }: { accountId: string; changed: (
         <h3>Bump messages</h3>
         <div className="row"><input aria-label="Search messages" placeholder="Search messages" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /><button onClick={() => setImporting(true)}>Import</button><button className="primary" onClick={() => setModal({ id: null, live: true, data: blankBump() })}>New message</button></div>
       </div>
-      <div className="note">Bump messages are saved here. Sending them to fans on a trigger is not switched on yet.</div>
+      <div className="note">While &quot;Bump fans&quot; is on, a live message starts at its trigger: as a draft to approve, or by itself on auto-send. A fan never gets the same message twice.</div>
       {rows.length === 0 ? <div className="empty">{items.length ? "No message matches." : "No bump messages yet."}</div> : (
         <table className="data-table">
           <thead><tr><th>#</th><th>Message</th><th>Reply rate</th><th>Price</th><th>Media</th><th>Trigger event</th><th>Live</th><th></th></tr></thead>

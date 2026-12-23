@@ -284,6 +284,9 @@ export function can(me: { role: "owner" | "chatter"; team: TeamAccess } | null |
   return me.role === "owner" || me.team.permissions.includes(permission);
 }
 
+/** draft = a person approves each message, auto = it goes out by itself. */
+export type SendMode = "draft" | "auto";
+
 export type AccountView = {
   accountId: string;
   username: string | null;
@@ -291,12 +294,13 @@ export type AccountView = {
   aiEnabled: boolean;
   /** The creator's profile photo is available at /api/accounts/:id/photo. */
   hasAvatar: boolean;
-  sendMode: "draft" | "auto";
+  sendMode: SendMode;
+  bumpMode: SendMode;
   /** Auto-send was stopped (by a person or the circuit breaker); resuming needs izzy.enable_auto. */
   autoPaused: { at: number; reason: string; bySystem: boolean } | null;
   note: string | null;
   settings: Settings;
-  counts: { pending: number; total: number; read: number; fans: number; spendRead: number; human: number; hot: number };
+  counts: { pending: number; total: number; read: number; fans: number; spendRead: number; human: number; hot: number; /** chats Jazz answers by itself whatever the account's mode */ autoChats: number };
   /** The first import runs in the background; this is how far it is. */
   sync: { status: "idle" | "running" | "done" | "failed"; chats: number; messages: number; error: string | null };
   /** Every subscriber of the account (not only the ones who wrote): how many are read of how many there are (null when OnlyFans did not say). */

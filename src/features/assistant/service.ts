@@ -8,14 +8,16 @@ import { bus } from "../../lib/events.ts";
 import { HttpError } from "../../lib/http.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { rateLimit } from "../auth/service.ts";
-import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent } from "../accounts/service.ts";
+import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
 import { polishReply } from "../creator/schema.ts";
+import { handoffLabel, restrictedTopic, violation } from "./schema.ts";
 import { asksAboutHer, asksForFacts, isBotQuestion, isCustomRequest } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
-import { avoidWordsOf, createItem, creatorEnabled, engageBump, quietBump, quietBumpRules, runListSyncs, runSpendFill, targetingVerdict, writerContext } from "../creator/service.ts";
-import { alertLevelsSince, getAccount, getConnection, replyMinutesOf, type Account } from "../accounts/queries.ts";
+import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
+import { bumpAccountIds } from "../creator/queries.ts";
+import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, factsOf, getFan, outgoingCount, recentMessages, saveAnalysis, setFanMode, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
 import { recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
@@ -27,7 +29,7 @@ const AssistantDecision = z.object({
     .enum(["buying", "curious", "casual", "spam"])
     .describe("buying = asks for prices/content/customs or wants to purchase; curious = asks what is offered; casual = small talk; spam = abuse, scams, links"),
   needs_human: z.boolean().describe("true if the fan should be handed to the creator/team now (see rules)"),
-  handoff_reason: z.string().describe("Short reason if needs_human, else empty string"),
+  handoff_reason: z.string().describe("If needs_human, one of: Custom request, Refund or complaint, Fan is suspicious (doubts he talks to her), Meeting in person, Minors, Self-harm; else a reason in a few words. Empty string if not needs_human"),
   reply: z.string().describe("The reply to send to the fan. Empty string if needs_human is true or the message is spam."),
   summary: z.string().describe("One line for the team: who this fan is, what they want, what to offer next"),
   bio_field: z.string().catch("none").describe("If the fan asks something about HER that one of the About-her lines answers (age, pets, topics, dreams, turn-ons, any question about her), the key in [brackets] of that line; else the word none"),
@@ -272,7 +274,7 @@ export function checkLength(text: string): void {
 }
 
 const FACT_REASON = "Fan asks for a promise or a fact only the creator can give";
-const BOT_REASON = "Fan asks whether they are talking to a bot or a real person";
+const BOT_REASON = "Fan is suspicious";
 
 // ---- preview: what the writer would answer to a made-up fan message (nothing is stored, sent or counted)
 export type Preview = { reply: string; needsHuman: boolean; reason: string; intent: string; summary: string; model: string };
@@ -293,6 +295,11 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   const own = await aiClientFor(account.user_id); // the owner's own Venice key, if they added one in the Jazz tab
   const demo = own ? null : config.demoAi;
   const profile = await writerContext(accountId, message, demo ? { maxExamples: 6, maxChars: 5500 } : undefined); // the free demo model reads only about 8,000 tokens a minute: a short profile and a short history let two or three drafts fit in it
+  const banned = followUp ? null : restrictedTopic(message);
+  if (banned) {
+    const warn = turns.slice(0, -1).some((t) => t.from === "fan" && restrictedTopic(t.text)) ? null : banned.warning; // one warning, then a person
+    return { reply: warn ?? "", needsHuman: !warn, reason: warn ? "" : violation(banned.topic), intent: "casual", summary: `The fan brought up: ${banned.topic}.`, model: "rule" };
+  }
   if (!followUp && asksForFacts(message)) return { reply: "", needsHuman: true, reason: FACT_REASON, intent: "casual", summary: "The fan asks for a promise or a fact only the creator can give.", model: "rule" };
   if (!followUp && !profile.botAnswer && isBotQuestion(message)) return { reply: "", needsHuman: true, reason: BOT_REASON, intent: "casual", summary: "The fan asks if this is a bot.", model: "rule" };
   // the owner's own Venice key if they added one; else the free demo model (Try Jazz only: made-up messages, never real fan chats)
@@ -311,11 +318,18 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
 // ---- worker: reply jobs and sending
 const STALE_MS = 12 * 60 * 60 * 1000; // never auto-reply to a fan message older than this
 
+/** Whether Jazz answers this chat: the account's "Handle chats" switch, or the switch of this one chat, while no person has it. */
+const answers = (account: Account | undefined, fan: Fan | undefined) => !!account && fan?.mode === "assistant" && (account.ai_enabled === 1 || !!fan.ai_on);
+
+/** How replies go out in this chat: its own choice, else the account's. */
+const replyMode = (account: Account, fan: Fan | undefined) => fan?.ai_mode ?? account.send_mode;
+
 async function processReplyJob(accountId: string, fanId: string): Promise<void> {
   const account = await getAccount(accountId);
   const fan = await getFan(accountId, fanId);
-  if (!account || !fan || !account.ai_enabled || fan.mode === "human" || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
+  if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
   if (!(await getConnection(account.user_id))) return;
+  if (!fan.ai_on && (await isCreatorChat(accountId, fanId))) return; // another creator promoting herself, not a fan: no draft and no hand-off, unless Jazz was switched on for this chat
   const excluded = await targetingVerdict(account.user_id, accountId, fanId); // the "Choose who messages" rules
   if (excluded) {
     await setFanMode(accountId, fanId, "human", `Targeting: ${excluded}`);
@@ -330,6 +344,19 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
 
   const settings = parseSettings(account.settings);
   const profile = await writerContext(accountId, last.text);
+  const banned = restrictedTopic(last.text);
+  if (banned) {
+    const warnedAt = await lastWarning(accountId, fanId, Date.now() - 30 * DAY_MS);
+    const answered = warnedAt != null && history.some((m) => m.direction === "out" && m.created_at >= warnedAt); // a warning that still waits as a draft was never read by him
+    if (!banned.warning || answered) {
+      await setFanMode(accountId, fanId, "human", violation(banned.topic));
+      return;
+    }
+    if (warnedAt != null && (await store.outboxOfFan(accountId, fanId)).some((o) => o.status === "draft" || o.status === "queued")) return; // the first warning still waits
+    if (warnedAt == null) await recordEvent(account.user_id, null, "fan.warned", `${fan.name || fan.username || fan.fan_id}: Fan brought up ${banned.topic}`, { accountId, fanId });
+    await draftOrQueue(account, fan, polishReply(banned.warning, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+    return;
+  }
   if (asksForFacts(last.text)) {
     await setFanMode(accountId, fanId, "human", FACT_REASON); // no model call: a person answers this
     return;
@@ -345,11 +372,12 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   await rescore(accountId, fanId);
 
   // Re-read: the fan may have paid, or a person may have taken over, while the AI was thinking.
-  if ((await getFan(accountId, fanId))!.mode === "human") return;
-  if ((await getAccount(accountId))?.ai_enabled !== 1 || !(await creatorEnabled(accountId))) return;
+  if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) return;
 
   if (decision.needs_human) {
-    await setFanMode(accountId, fanId, "human", decision.handoff_reason || "AI requested handoff");
+    const reason = handoffLabel(decision.handoff_reason);
+    if (reason === "Spam" && fan.total_spend <= 0 && !needsPerson(last.text)) return; // spam gets silence, not a person's time; someone who has paid is always looked at
+    await setFanMode(accountId, fanId, "human", reason);
     return;
   }
   if (decision.intent === "spam" || !decision.reply.trim()) return;
@@ -359,19 +387,31 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     return;
   }
 
-  const text = polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords });
+  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+}
 
+/** Jazz's finished reply: a draft for a person, or queued when this chat is on auto-send and nothing speaks against it. */
+async function draftOrQueue(account: Account, fan: Fan, text: string, settings: Settings, prices: number[]): Promise<void> {
+  const { account_id: accountId, fan_id: fanId } = fan;
   // Safety net: in auto mode, anything suspicious waits for a person instead of being sent.
   let hold: string | null = null;
-  if (priceNotOnMenu(text, [...settings.menu, ...profile.prices.map((price) => ({ item: "product", price }))])) hold = "Mentions a price that is not on the menu. Review before sending.";
+  if (priceNotOnMenu(text, [...settings.menu, ...prices.map((price) => ({ item: "product", price }))])) hold = "Mentions a price that is not on the menu. Review before sending.";
   else if (text.length > MAX_MESSAGE_CHARS) hold = "Reply is too long for one message. Shorten it before sending.";
 
-  const pausedWhy = account.send_mode === "auto" && account.auto_paused_at ? `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}` : null;
-  const auto = account.send_mode === "auto" && !hold && !pausedWhy;
+  const autoMode = replyMode(account, await getFan(accountId, fanId)) === "auto"; // read now: it may have been changed while the AI was thinking
+  const pausedWhy = autoMode && account.auto_paused_at ? `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}` : null;
+  const auto = autoMode && !hold && !pausedWhy;
   const delayMs = auto ? randomWaitMs(settings.autoLimits) : 0; // never an instant reply: a random wait inside the account's limits
   // Shadow mode: a draft in a draft-mode account remembers whether auto-send would have let it go, so the team can see how far Jazz can be trusted before anyone switches auto on.
-  const wouldAuto = auto || account.send_mode === "auto" ? undefined : !hold && !(await guardText({ account_id: accountId, fan_id: fanId, text }, account));
+  const wouldAuto = autoMode ? undefined : !hold && !(await guardText({ account_id: accountId, fan_id: fanId, text }, account));
   await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto });
+}
+
+/** Jazz could not write (no key, no credits, Venice down). The fan still waits for an answer, so a person gets the chat, unless one has it already or the switch went off meanwhile. */
+async function replyFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
+  console.error(`[worker] reply job ${accountId}/${fanId}:`, err);
+  const [account, fan] = await Promise.all([getAccount(accountId), getFan(accountId, fanId)]);
+  if (answers(account, fan)) await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
 /** Shadow mode numbers for the last 30 days. */
@@ -397,17 +437,19 @@ export function hitsAvoidWord(text: string, words: string[]): string | null {
   return null;
 }
 
-/** Why an auto reply must not go out now (the reason goes on the draft it becomes), or null when it may. Replies a person approved skip this. */
+/** Why a reply or bump nobody approved must not go out now (the reason goes on the draft it becomes), or null when it may. What a person approved skips this. */
 export async function guardAuto(item: OutboxItem, account: Account): Promise<string | null> {
-  if (account.send_mode !== "auto") return "Auto-send was switched off while this waited.";
+  const fan = await getFan(account.account_id, item.fan_id);
+  const on = item.campaign ? await bumpEnabled(account.account_id) : answers(account, fan) && (await creatorEnabled(account.account_id));
+  if (!on || (item.campaign ? account.bump_mode : replyMode(account, fan)) !== "auto") return "Auto-send was switched off while this waited.";
   if (account.auto_paused_at) return `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}`;
   return guardText(item, account);
 }
 
 /** The content checks alone (also what shadow mode asks of a draft: would auto-send have let it go?). */
-async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text">, account: Account): Promise<string | null> {
+async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"> & { campaign?: OutboxItem["campaign"] }, account: Account): Promise<string | null> {
   const settings = parseSettings(account.settings);
-  if ((await store.autoSentSince(item.account_id, Date.now() - DAY_MS)) >= settings.autoLimits.perDay) return `Daily auto-send limit reached (${settings.autoLimits.perDay}).`;
+  if ((await store.autoSentSince(item.account_id, Date.now() - DAY_MS, !!item.campaign)) >= settings.autoLimits.perDay) return `Daily auto-send limit reached (${settings.autoLimits.perDay}).`;
   const word = hitsAvoidWord(item.text, await avoidWordsOf(item.account_id));
   if (word) return `Uses a word the creator asked Jazz to avoid: "${word}".`;
   const prices = (await writerContext(item.account_id)).prices;
@@ -420,7 +462,7 @@ async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"
 /** Circuit breaker: several sends going wrong in a short time (the connection is bad, the session ended, OnlyFans is refusing) pauses auto-send until a person resumes it. */
 export async function checkBreaker(accountId: string): Promise<void> {
   const account = await getAccount(accountId);
-  if (!account || account.send_mode !== "auto" || account.auto_paused_at) return;
+  if (!account || account.auto_paused_at || !(sendsAlone(account) || (await hasAutoChats(accountId)))) return;
   const trouble = await store.recentSendTrouble(accountId, Date.now() - BREAKER_WINDOW_MS);
   if (trouble >= BREAKER_LIMIT) await pauseAuto(accountId, `${trouble} sends went wrong in the last 10 minutes. Check the OFMAPI connection, then resume.`, null);
 }
@@ -429,7 +471,7 @@ async function deliver(item: OutboxItem): Promise<void> {
   const account = await getAccount(item.account_id);
   const reject = (why: string) => store.markStatus(item.id, "rejected", why);
   if (!account || !(await getConnection(account.user_id))) return reject("no OFMAPI key connected");
-  if (item.source === "assistant" && (await getFan(item.account_id, item.fan_id))?.mode === "human") return reject("fan handed to human");
+  if (item.source === "assistant" && item.campaign !== "tip" && (await getFan(item.account_id, item.fan_id))?.mode === "human") return reject("fan handed to human");
 
   if (item.source === "assistant" && item.approved_by === null) {
     const why = await guardAuto(item, account); // nobody approved this one: check it once more, now
@@ -490,35 +532,58 @@ export async function runEscalations(now = Date.now()): Promise<number> {
   return fresh;
 }
 
-// ---- the "Gone quiet" bump: drafts for a person to approve, never sent by itself
+// ---- bumps: the creator's saved messages, started by what a fan does or by a chat that went quiet. A draft for a person, or (bumps on auto-send) out by itself through guardAuto.
 const BUMP_CHECK_MS = 5 * 60_000;
-const BUMPS_PER_RUN = 25; // per account, so a person is never handed hundreds at once
+const BUMPS_PER_RUN = 25; // quiet chats per account per check, so a person is never handed hundreds at once
 const BUMP_DRAFT_CAP = 100; // bump drafts waiting per account: nothing new while this many are not dealt with
 const BUMP_MAX_QUIET_MS = 45 * DAY_MS; // shortcut: a fan quiet for longer is left alone, raise it when win-back campaigns exist
 
-/** Writes a bump for each fan whose chat went quiet (the account's gap, set by the Account Manager), at most one per fan per cooldown: a draft, or in auto-send mode a queued message that waits a random time and goes through guardAuto like any auto reply. Returns how many. */
+const bumpsAlone = (account: Account) => account.bump_mode === "auto" && !account.auto_paused_at;
+
+/** How many more bumps this account may get now: what is left of the day on auto-send, else how many drafts still fit in the queue a person works through. */
+async function bumpRoom(account: Account): Promise<number> {
+  if (!bumpsAlone(account)) return BUMP_DRAFT_CAP - (await store.pendingBumpDrafts(account.account_id));
+  return parseSettings(account.settings).autoLimits.perDay - (await store.autoSentSince(account.account_id, Date.now() - DAY_MS, true, true));
+}
+
+async function addBump(account: Account, fanId: string, text: string, bump: { price: number; media: { id: string }[] }, opts: { campaign?: "bump" | "tip"; afterMs?: number } = {}): Promise<void> {
+  const auto = bumpsAlone(account);
+  const delayMs = auto ? randomWaitMs(parseSettings(account.settings).autoLimits) + (opts.afterMs ?? 0) : 0;
+  await upsertFan(account.account_id, fanId, {}); // a fan who never wrote is only on the roster: now he has a chat, and it shows in the inbox
+  await store.createOutboxItem(account.account_id, fanId, text, "assistant", auto ? "queued" : "draft", null, null, { media: bump.media.map((m) => m.id), price: bump.price, delayMs, decision: auto ? "auto" : "draft", campaign: opts.campaign ?? "bump" });
+}
+
+/** A fan came online, paid or liked a post: he gets the first live bump of that trigger he may have. */
+async function bumpFan(accountId: string, fanId: string, trigger: BumpTrigger): Promise<void> {
+  const found = await bumpsOf(accountId, trigger);
+  const account = found && (await getAccount(accountId));
+  if (!found || !account || (await bumpRoom(account)) <= 0) return;
+  const paid = trigger === "Tipped";
+  for (const bump of found.bumps) {
+    const [fan] = await store.fansToBump(accountId, bump, found.rules, Date.now(), { fanId, paid });
+    if (fan) return addBump(account, fanId, fan.text, bump, { campaign: paid ? "tip" : "bump" });
+  }
+}
+
+/** Bumps the fans whose chat went quiet (the "Gone quiet" trigger), at most one per fan per cooldown. Returns how many. */
 export async function runQuietBumps(now = Date.now()): Promise<number> {
   const state = singleton("bump-check", () => ({ at: 0 }));
   if (now - state.at < BUMP_CHECK_MS) return 0;
   state.at = now;
   let made = 0;
-  for (const accountId of await store.aiAccountIds()) {
-    const rules = await quietBumpRules(accountId);
-    if (!rules) continue;
-    const room = BUMP_DRAFT_CAP - (await store.pendingBumpDrafts(accountId));
-    if (room <= 0) continue;
-    const account = await getAccount(accountId);
-    if (!account) continue;
-    const auto = account.send_mode === "auto" && !account.auto_paused_at;
-    const delayMs = () => randomWaitMs(parseSettings(account.settings).autoLimits);
-    for (const fanId of await store.quietFanIds(accountId, now, rules.gapMs, BUMP_MAX_QUIET_MS, rules.cooldownMs, Math.min(BUMPS_PER_RUN, room))) {
-      const fan = await getFan(accountId, fanId);
-      if (!fan) continue;
-      const pick = await quietBump(accountId, fan, (await store.outboxOfFan(accountId, fanId)).map((o) => o.text), now);
-      if (!pick) continue;
-      await store.createOutboxItem(accountId, fanId, pick.text, "assistant", auto ? "queued" : "draft", null, null, { media: pick.media, price: pick.price, delayMs: auto ? delayMs() : 0, decision: auto ? "auto" : "draft", campaign: "bump" });
-      made++;
+  for (const accountId of await bumpAccountIds()) {
+    const found = await bumpsOf(accountId, "Gone quiet");
+    const account = found && (await getAccount(accountId));
+    if (!found || !account) continue;
+    const room = Math.min(BUMPS_PER_RUN, await bumpRoom(account));
+    let n = 0;
+    for (const bump of found.bumps) {
+      if (n >= room) break;
+      for (const fan of await store.fansToBump(accountId, bump, found.rules, now, { quietMaxMs: BUMP_MAX_QUIET_MS, limit: room - n })) {
+        await addBump(account, fan.fan_id, fan.text, bump, { afterMs: (n++ * BUMP_CHECK_MS) / BUMPS_PER_RUN }); // spread over the time to the next check, never a burst
+      }
     }
+    made += n;
   }
   return made;
 }
@@ -534,7 +599,7 @@ export async function runWorkerTick(): Promise<void> {
   try {
     await Promise.all(
       (await store.dueReplyJobs()).map((j) =>
-        processReplyJob(j.account_id, j.fan_id).catch((err) => console.error(`[worker] reply job ${j.account_id}/${j.fan_id}:`, err)),
+        processReplyJob(j.account_id, j.fan_id).catch((err) => replyFailed(j.account_id, j.fan_id, err)),
       ),
     );
     await store.markStuckSendsUnknown(STUCK_SEND_MS);
@@ -561,6 +626,8 @@ export function startAssistant({ loop }: { loop: boolean }): void {
   if (state.started) return; // register() can run more than once in dev; never subscribe or start the loop twice
   state.started = true;
   bus.on("fan:message", (accountId, fanId, opts) => store.scheduleReply(accountId, fanId, opts.delayMs ?? config.replyDebounceMs));
+  bus.on("fan:message", store.dropBumps);
+  bus.on("ai:off", clearChatAi); // "Handle chats" switched off stops every chat, also the ones switched on one by one
   bus.on("fan:typing", (accountId, fanId) => store.delayReplyIfPending(accountId, fanId, 8000));
   bus.on("fan:human", store.cancelAssistantWork);
   // The activity log: a chat that went to a person. A person taking it over is routine (info); Jazz, a tip or a big spender asking for one is not (important).
@@ -568,7 +635,7 @@ export function startAssistant({ loop }: { loop: boolean }): void {
     const [account, fan] = await Promise.all([getAccount(accountId), getFan(accountId, fanId)]);
     if (!account || !fan) return;
     const reason = fan.handoff_reason ?? "no reason given";
-    const byPerson = /^(taken over|replied) from dashboard|^creator\/team replied/.test(reason);
+    const byPerson = /^(taken over|replied) |^creator\/team replied/.test(reason);
     await recordEvent(account.user_id, null, byPerson ? "fan.taken_over" : "fan.escalated", `${fan.name || fan.username || fan.fan_id}: ${reason}`, { accountId, fanId, severity: byPerson ? "info" : "important" });
   });
   bus.on("connection:removed", async (accountIds) => {
@@ -581,16 +648,9 @@ export function startAssistant({ loop }: { loop: boolean }): void {
   bus.on("account:sent", async (accountId, fanId, msgId, text) => {
     if (!(await store.isOurMessage(accountId, fanId, msgId, text))) await recordHumanReply(accountId, fanId, msgId, text);
   });
-  // A fan liked a post: the "Engaged with a post" bump becomes a DRAFT for a person to approve (never sent by itself).
-  bus.on("fan:liked", async (accountId, fanId) => {
-    const account = await getAccount(accountId);
-    const fan = await getFan(accountId, fanId);
-    if (!account || !fan || !account.ai_enabled || fan.mode === "human") return;
-    const sent = await store.outboxOfFan(accountId, fanId);
-    const lastOut = sent.reduce((m, o) => Math.max(m, o.created_at), 0);
-    const pick = await engageBump(accountId, fan, lastOut, sent.map((o) => o.text));
-    if (pick) await store.createOutboxItem(accountId, fanId, pick.text, "assistant", "draft", null, null, { media: pick.media, price: pick.price });
-  });
+  bus.on("fan:online", (accountId, fanId) => bumpFan(accountId, fanId, "Online"));
+  bus.on("fan:paid", (accountId, fanId) => bumpFan(accountId, fanId, "Tipped"));
+  bus.on("fan:liked", (accountId, fanId) => bumpFan(accountId, fanId, "Engaged with a post"));
   // A new post or story becomes a live update for 2 days, so the writer knows about it and the creator sees it in the list. Only that she posted: no caption is read.
   bus.on("account:posted", async (accountId, what) => {
     const now = Date.now();
