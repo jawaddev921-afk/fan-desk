@@ -338,7 +338,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     return;
   }
 
-  await within(REFRESH_LIMIT_MS, refreshConversation(account, fanId)).catch((err) => console.error(`[worker] refresh ${accountId}/${fanId}:`, err)); // the newest messages first: the AI answers from the whole picture (skipped if the chat was read a moment ago). Too slow: it answers from what the webhooks brought.
+  await within(REFRESH_LIMIT_MS, refreshConversation(account, fanId, { onlyNew: true })).catch((err) => console.error(`[worker] refresh ${accountId}/${fanId}:`, err)); // the newest messages first: the AI answers from the whole picture (skipped if the chat was read a moment ago). Too slow: it answers from what the webhooks brought.
   const history = await recentMessages(accountId, fanId, 30);
   const last = history.at(-1);
   if (!last || last.source !== "fan") return; // someone already answered
@@ -591,7 +591,7 @@ export async function runQuietBumps(now = Date.now()): Promise<number> {
 }
 
 const STUCK_SEND_MS = 5 * 60 * 1000;
-const REFRESH_LIMIT_MS = 30_000;
+const REFRESH_LIMIT_MS = 15_000;
 const JOB_LIMIT_MS = 3 * 60 * 1000; // a reply takes seconds; past this its database or network answer was lost and would be waited for forever
 const tickState = () => singleton("assistant-tick", () => new Set<string>());
 /** One step of the tick, never twice at the same time in this process. Each step has its own turn, so a slow one does not hold up the others. */

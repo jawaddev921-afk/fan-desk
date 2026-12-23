@@ -174,6 +174,18 @@ test("opening a chat reads it again: the message that arrived since the import a
   assert.equal(fake.stats.conversation - calls, 1); // the second ask cost no call
 });
 
+test("before Jazz answers only the missing messages are stored: one call, and what we have is left as it is", async () => {
+  const account = (await accounts.getAccount(ACCT))!;
+  const url = async () => (await mediaOf(1001 * 10 + 1)).media.find((x) => x.id === "1001-photo")!.url;
+  const old = await url();
+  fake.addLatest(1001, "still there?");
+  fake.expireLinks();
+  const calls = fake.stats.conversation;
+  assert.deepEqual(await inbox.refreshConversation(account, "1001", { onlyNew: true }), { imported: 1, skipped: false });
+  assert.equal(fake.stats.conversation - calls, 1);
+  assert.equal(await url(), old); // the known messages were not saved again
+});
+
 test("many people asking for the same chat at once (the page, the AI, five broken images) cause one read", async () => {
   const account = (await accounts.getAccount(ACCT))!;
   const refreshes = (globalThis as unknown as { __fanDesk: Map<string, Map<string, { at: number }>> }).__fanDesk.get("chat-refreshes")!;

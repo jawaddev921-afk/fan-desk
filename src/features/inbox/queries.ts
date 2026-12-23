@@ -177,6 +177,11 @@ export async function hasCompleteMessage(accountId: string, ofId: string): Promi
   return !!(await db.one("SELECT 1 FROM messages WHERE account_id = ? AND of_id = ? AND NOT media_pending", [accountId, ofId]));
 }
 
+/** Which of these messages are stored completely (nothing to add from the provider), in one query. */
+export async function completeMessages(accountId: string, ofIds: string[]): Promise<Set<string>> {
+  return new Set((await db.all<{ of_id: string }>("SELECT of_id FROM messages WHERE account_id = ? AND of_id = ANY(?) AND NOT media_pending", [accountId, ofIds])).map((r) => r.of_id));
+}
+
 /** These messages were read from the provider: whatever media they have is now stored, so nothing is pending for them. */
 export async function clearMediaPending(accountId: string, ofIds: string[]): Promise<void> {
   if (ofIds.length) await db.run("UPDATE messages SET media_pending = false WHERE account_id = ? AND of_id = ANY(?) AND media_pending", [accountId, ofIds]);

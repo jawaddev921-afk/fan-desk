@@ -11,7 +11,7 @@ import { rateLimit } from "../auth/service.ts";
 import { readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -422,9 +422,11 @@ const WAIT_FOR_FIND_MS = 15_000; // a request waits this long for a search; it g
 const giveUps = () => singleton("find-give-ups", () => new Map<string, number>());
 const refreshes = () => singleton("chat-refreshes", () => new Map<string, { at: number; running: Promise<number> | null }>());
 
-/** Reads the chat again: stores messages we do not have, and replaces the media links with fresh ones. `find` is the OnlyFans id of an older message to look for. `skipped` means it was refreshed a moment ago. */
-export async function refreshConversation(account: Account, fanId: string, opts: { find?: string; cooldownMs?: number } = {}): Promise<{ imported: number; skipped: boolean }> {
-  const key = `${account.account_id}:${fanId}:${opts.find ? "find" : "newest"}`;
+/** Reads the chat again: stores messages we do not have, and replaces the media links with fresh ones. `find` is the OnlyFans id of an older message to look for. `skipped` means it was refreshed a moment ago.
+ * `onlyNew` (before Jazz answers) stores just what is missing: saving 30 known messages again costs dozens of trips to the database.
+ */
+export async function refreshConversation(account: Account, fanId: string, opts: { find?: string; cooldownMs?: number; onlyNew?: boolean } = {}): Promise<{ imported: number; skipped: boolean }> {
+  const key = `${account.account_id}:${fanId}:${opts.find ? "find" : opts.onlyNew ? "new" : "newest"}`;
   const state = refreshes().get(key);
   if (state?.running) return { imported: await state.running, skipped: false };
   if (state && Date.now() - state.at < (opts.cooldownMs ?? REFRESH_COOLDOWN_MS)) return { imported: 0, skipped: true };
@@ -441,7 +443,12 @@ export async function refreshConversation(account: Account, fanId: string, opts:
     for (let p = 0; p < (opts.find ? FIND_MAX_PAGES : MESSAGE_PAGES_PER_CHAT); p++) {
       const r = await api.conversation(account.account_id, fanId, cursor);
       if (!r.ok) return imported; // a failed read proves nothing: do not mark anything as removed
-      const page: any[] = Array.isArray(r.body?.messages) ? r.body.messages : [];
+      let page: any[] = Array.isArray(r.body?.messages) ? r.body.messages : [];
+      if (opts.onlyNew && page.length) {
+        const have = await completeMessages(account.account_id, page.map((m) => String(m.id)));
+        page = page.filter((m) => !have.has(String(m.id)));
+        if (!page.length) break; // caught up
+      }
       for (const m of page) {
         seen.add(String(m.id));
         if (opts.find && String(m.id) === opts.find) found = true;
