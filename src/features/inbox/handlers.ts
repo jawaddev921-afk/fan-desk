@@ -8,7 +8,7 @@ import { addFact, holderOfMessage, assignmentHistory, assignmentCounts, deleteFa
 import { membersOf } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
-import { fetchMedia, handleWebhook, handoffSummary, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
+import { fetchMedia, handBack, handleWebhook, handoffSummary, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
 
 /** The account the caller may use, and the fan named in the URL (404 when that fan is not this account's). */
 async function fanOf(ctx: Ctx, permission: TeamPermission = "inbox.view") {
@@ -94,19 +94,16 @@ export const mediaHandler: Handler = async (ctx) => {
 };
 
 // ---- who answers this fan: the AI or a person
-async function changeMode(ctx: Ctx, mode: "assistant" | "human", reason: string | null, permission: TeamPermission = "inbox.reply") {
-  const { account, fan } = await fanOf(ctx, permission);
-  await setFanMode(account.account_id, fan.fan_id, mode, reason);
-  return { ok: true };
-}
-
 export const takeoverHandler: Handler = async (ctx) => {
   const { account, fan } = await fanOf(ctx, "inbox.reply");
   await setFanMode(account.account_id, fan.fan_id, "human", "taken over from dashboard");
   if (fan.assigned_user_id == null) await setAssigned(account.account_id, fan.fan_id, ctx.user.id).catch(() => {});
   return { ok: true };
 };
-export const releaseHandler: Handler = (ctx) => changeMode(ctx, "assistant", null, "izzy.turn_on_escalated");
+export const releaseHandler: Handler = async (ctx) => {
+  await handBack(ctx.user.id, (await fanOf(ctx, "izzy.turn_on_escalated")).fan);
+  return { ok: true };
+};
 
 // ---- what is known about a fan: a chatter may add and remove these too
 const FactBody = z.object({ kind: z.enum(["preference", "note"]), label: z.string().trim().max(30).optional(), text: z.string().trim().min(1).max(200), tellAccountManager: z.boolean().default(false) });

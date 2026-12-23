@@ -9,11 +9,13 @@ const sends: { fan: string; text: string }[] = [];
 const asked: string[][] = [];
 let refuse = false;
 let silent = false;
+let busy = false;
 let reply = ""; // what the model writes; empty = no credits
 let hangUp = () => {};
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
   if (url.pathname.endsWith("/chat/completions") && silent) return (hangUp = () => req.socket.destroy()), true; // the model never answers
+  if (url.pathname.endsWith("/chat/completions") && busy) return json(429, {}), true;
   if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
@@ -270,6 +272,12 @@ test("a fan asks for a set she sells: it is attached, locked at its price; one h
   try {
     reply = "here you go babe, all yours";
     assert.deepEqual(await asks(905, "can you send me your story set"), { status: "queued", price: 9.99, media: ["501", "502"], error: null });
+    await db.run("UPDATE outbox SET next_attempt_at = 0 WHERE account_id = ? AND fan_id = '905'", [A]);
+    await runWorkerTick();
+    assert.equal((await asks(905, "send me your stories set"))!.status, "queued"); // the same words with a set
+    await db.run("UPDATE outbox SET next_attempt_at = 0 WHERE account_id = ? AND fan_id = '905'", [A]);
+    await runWorkerTick();
+    assert.equal((await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND fan_id = '905' AND status = 'sent'", [A]))!.n, 2); // both went out, no draft left behind
     reply = "mm nice, tell me about your day";
     assert.deepEqual(await asks(906, "hi there"), { status: "queued", price: null, media: null, error: null });
     await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price, opened, media) VALUES (?, '907', 'out', 'human', 'my set', 1, 9.99, TRUE, '[{\"id\":\"502\"}]')", [A]);
@@ -279,6 +287,37 @@ test("a fan asks for a set she sells: it is attached, locked at its price; one h
     assert.match(again!.error!, /already paid for something in "Stories set"/);
   } finally {
     reply = "";
+  }
+});
+
+test("auto-send chosen for a chat is still chosen after a person had it, unless whoever hands it back may not start it", async () => {
+  const queries = await import("../../../src/features/inbox/queries.ts");
+  const member = (await users.insertUser("mate@example.com", "x")).id;
+  await db.run("INSERT INTO team_members (user_id, owner_id, status, created_at, role) VALUES (?, ?, 'active', 1, 'Chatter')", [member, user.id]);
+  const fan = async () => (await getFan(A, "905"))!;
+  for (const [who, mode] of [[user.id, "auto"], [member, "draft"]] as const) {
+    await db.run("UPDATE fans SET ai_mode = 'auto', mode = 'assistant' WHERE account_id = ? AND fan_id = '905'", [A]);
+    await queries.setFanMode(A, "905", "human", "too many AI replies in the last hour");
+    assert.equal(await jazzIsWriting((await accounts.getAccount(A))!, await fan()), false); // with a person: Jazz writes nothing
+    await inbox.handBack(who, await fan());
+    assert.deepEqual([(await fan()).mode, (await fan()).ai_mode], ["assistant", mode]);
+  }
+});
+
+test("the AI service is busy: the reply is tried again in a minute, and a person gets the chat only after 10 minutes", async () => {
+  const state = () => db.one<{ mode: string; jobs: number }>("SELECT mode, (SELECT COUNT(*) FROM reply_jobs j WHERE j.account_id = f.account_id AND j.fan_id = f.fan_id) AS jobs FROM fans f WHERE account_id = ? AND fan_id = '908'", [A]);
+  busy = true;
+  try {
+    await event("messages.received", "busy1", { from_user_id: 908, conversation_id: "c", message: { id: 9400, text: "hello you", created_at: new Date().toISOString(), user: { id: 908, username: "u908", name: "Lalo" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ? AND fan_id = '908'", [A]);
+    await runWorkerTick();
+    assert.deepEqual(await state(), { mode: "assistant", jobs: 1 });
+    await db.run("UPDATE messages SET created_at = ? WHERE account_id = ? AND fan_id = '908'", [Date.now() - 11 * 60_000, A]);
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ? AND fan_id = '908'", [A]);
+    await runWorkerTick();
+    assert.deepEqual(await state(), { mode: "human", jobs: 0 });
+  } finally {
+    busy = false;
   }
 });
 

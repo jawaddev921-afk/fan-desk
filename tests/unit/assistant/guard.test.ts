@@ -107,7 +107,7 @@ test("each switch stops its own messages: 'Handle chats' the replies, 'Bump fans
   assert.equal(await guard("a reply"), null);
   assert.match((await guard("a bump", "bump"))!, /switched off/);
 
-  // one chat may differ from the account, both ways; a hand-off to a person ends its auto-send
+  // one chat may differ from the account, both ways; a hand-off to a person stops its auto-send, and it is still chosen when the chat comes back
   await inboxQ.setChatMode(A, "1", "draft");
   assert.match((await guard("a reply"))!, /switched off/);
   await accounts.setSendModes(A, "draft", "draft");
@@ -115,8 +115,10 @@ test("each switch stops its own messages: 'Handle chats' the replies, 'Bump fans
   assert.equal(await guard("a reply"), null);
   assert.equal(await inboxQ.hasAutoChats(A), true);
   await inboxQ.setFanMode(A, "1", "human", "tip $5");
-  await inboxQ.setFanMode(A, "1", "assistant", null);
   assert.match((await guard("a reply"))!, /switched off/);
+  assert.equal(await inboxQ.hasAutoChats(A), false);
+  await inboxQ.setFanMode(A, "1", "assistant", null);
+  assert.equal(await guard("a reply"), null);
   await creatorSvc.updateFlags(user.id, A, { handleChats: false }); // the account off, this one chat on
   await inboxQ.setChatAi(A, "1", true);
   await inboxQ.setChatMode(A, "1", "auto");

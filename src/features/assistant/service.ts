@@ -420,11 +420,15 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   const hold = set?.media.some((m) => paid!.has(m.id))
     ? `The fan already paid for something in "${set.name}". Check before you send it again.`
     : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : null;
-  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices, hold, set);
+  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set ? Math.max(profile.maxWords, 35) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
 }
 
 /** A set goes out locked with this reply: the text must fit it. */
-const attachNudge = (p: { name: string; price: number }) => `\n\nThe set "${p.name}" ($${p.price}) goes out LOCKED together with this reply; the fan pays to open it. Write ONE short teasing line of hers that hands it over (like "here you go babe"). Do not ask if he wants it, do not explain how paying works, write no brackets. Set needs_human = false.`;
+const attachNudge = (p: ItemData["product"]) => {
+  const n = (type: string) => p.media.filter((m) => m.type === type).length;
+  const inside = [n("photo") && `${n("photo")} photos`, n("video") && `${n("video")} videos`].filter(Boolean).join(" and ");
+  return `\n\nThe set "${p.name}" ($${p.price}${inside ? `, ${inside}` : ""}) goes out LOCKED together with this reply; the fan pays to open it. Hand it over like she would, in two short sentences: first give it to him by its name and its price (like "got it babe, here's my ${p.name} for you, $${p.price}"), then tease him or ask him to tell you what he thinks. Use your own words, not the same as her earlier texts. Say nothing about what is in it except the numbers above, do not ask if he wants it, do not explain how paying works, write no brackets. Set needs_human = false.`;
+};
 
 /** Jazz's finished reply: a draft for a person, or queued when this chat is on auto-send and nothing speaks against it. */
 async function draftOrQueue(account: Account, fan: Fan, text: string, settings: Settings, prices: number[], hold: string | null = null, set: ItemData["product"] | null = null): Promise<void> {
@@ -446,7 +450,11 @@ async function draftOrQueue(account: Account, fan: Fan, text: string, settings: 
 async function replyFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
   console.error(`[worker] reply job ${accountId}/${fanId}:`, err);
   const [account, fan] = await Promise.all([getAccount(accountId), getFan(accountId, fanId)]);
-  if (answers(account, fan)) await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
+  if (!answers(account, fan)) return;
+  // The service only asks to slow down: try again in a minute, for as long as the fan has not waited 10 minutes.
+  const last = (await recentMessages(accountId, fanId, 1)).at(-1);
+  if (/busy right now/.test(String((err as Error)?.message)) && last && Date.now() - last.created_at < 10 * 60_000) return store.scheduleReply(accountId, fanId, 60_000);
+  await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
 /** Shadow mode numbers for the last 30 days. */
@@ -491,7 +499,8 @@ async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"
   if (priceNotOnMenu(item.text, [...settings.menu, ...prices.map((price) => ({ item: "product", price }))])) return "Mentions a price that is not on the menu.";
   if (!item.campaign && item.price && !prices.includes(item.price)) return "The attached set changed its price or is no longer for sale.";
   if (item.text.length > MAX_MESSAGE_CHARS) return "Too long for one message.";
-  if (repeatsEarlier(item.text, await recentMessages(item.account_id, item.fan_id, 30))) return "Repeats something already sent to this fan.";
+  // a short line that hands over a set may be the same each time: the fan asked for the set, not for the words
+  if (!(item.price && !item.campaign) && repeatsEarlier(item.text, await recentMessages(item.account_id, item.fan_id, 30))) return "Repeats something already sent to this fan.";
   return null;
 }
 

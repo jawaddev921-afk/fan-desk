@@ -129,15 +129,14 @@ export async function setMessageMedia(accountId: string, ofId: string, media: St
 
 /** Handing a fan to a human tells the assistant (via the bus) to stop its pending work for them. */
 export async function setFanMode(accountId: string, fanId: string, mode: "assistant" | "human", reason: string | null): Promise<void> {
-  // auto-send chosen for this one chat ends with the hand-off: handing the chat back must not start it again unasked
-  await db.run("UPDATE fans SET mode = ?, handoff_reason = ?, ai_mode = CASE WHEN ? = 'human' AND ai_mode = 'auto' THEN NULL ELSE ai_mode END WHERE account_id = ? AND fan_id = ?", [mode, reason, mode, accountId, fanId]);
+  await db.run("UPDATE fans SET mode = ?, handoff_reason = ? WHERE account_id = ? AND fan_id = ?", [mode, reason, accountId, fanId]);
   if (mode === "human") await bus.emit("fan:human", accountId, fanId);
 }
 
 export const setChatAi = (accountId: string, fanId: string, on: boolean) => db.run("UPDATE fans SET ai_on = ? WHERE account_id = ? AND fan_id = ?", [on, accountId, fanId]);
 export const setChatMode = (accountId: string, fanId: string, mode: "draft" | "auto" | null) => db.run("UPDATE fans SET ai_mode = ? WHERE account_id = ? AND fan_id = ?", [mode, accountId, fanId]);
 /** Whether Jazz answers any single chat of this account by itself, whatever the account's own mode. */
-export const hasAutoChats = async (accountId: string) => !!(await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND ai_mode = 'auto' LIMIT 1", [accountId]));
+export const hasAutoChats = async (accountId: string) => !!(await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND ai_mode = 'auto' AND mode = 'assistant' LIMIT 1", [accountId]));
 export const clearChatAi = (accountId: string) => db.run("UPDATE fans SET ai_on = FALSE, ai_mode = NULL WHERE account_id = ? AND (ai_on OR ai_mode IS NOT NULL)", [accountId]);
 
 export async function markPaid(accountId: string, fanId: string): Promise<void> {
@@ -300,7 +299,7 @@ export async function fanCounts(accountId: string): Promise<{ total: number; rea
             COUNT(*) FILTER (WHERE stats_at IS NOT NULL) AS "spendRead",
             COUNT(*) FILTER (WHERE mode = 'human') AS human,
             COUNT(*) FILTER (WHERE tier = 'hot') AS hot,
-            COUNT(*) FILTER (WHERE ai_mode = 'auto') AS "autoChats"
+            COUNT(*) FILTER (WHERE ai_mode = 'auto' AND mode = 'assistant') AS "autoChats"
      FROM fans WHERE account_id = ?`,
     [accountId],
   );

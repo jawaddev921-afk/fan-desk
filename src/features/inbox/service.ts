@@ -3,7 +3,7 @@ import "server-only";
 import { bus } from "../../lib/events.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { HttpError } from "../../lib/http.ts";
-import { apiFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
+import { apiFor, pauseAuto, recordEvent, requirePermission, sendsAlone } from "../accounts/service.ts";
 import { apiMessage } from "../../lib/integrations/ofmapi.ts";
 import { claimPayments, deleteOldAlerts, claimPolls, claimRosters, claimRunningSyncs, getAccount, recordPaymentError, recordRosterError, recordSyncError, savePaymentProgress, startDuePayments, requestPoll, saveRosterProgress, saveSyncProgress, setAccountNote, startAccountSync, startDueRosters, startRoster, pauseImport, resumeImport, type Account } from "../accounts/queries.ts";
 import { AI_NAME } from "../../config/ai.ts";
@@ -11,7 +11,7 @@ import { rateLimit } from "../auth/service.ts";
 import { readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setChatMode, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -79,6 +79,12 @@ async function recordPayment(account: Account, fanId: string, kind: "tip" | "PPV
   if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId); // the "Tipped" bump; a person who already had the chat thanks him
 }
 
+
+/** A person gives the chat back to Jazz. Auto-send chosen for this chat goes on as before, but only when that person may start it; else the replies wait as drafts. */
+export async function handBack(userId: number, fan: Fan): Promise<void> {
+  if (fan.mode === "human" && fan.ai_mode === "auto") await requirePermission(userId, "izzy.enable_auto").catch(() => setChatMode(fan.account_id, fan.fan_id, "draft"));
+  await setFanMode(fan.account_id, fan.fan_id, "assistant", null);
+}
 
 /** A person (not us) replied in OnlyFans: store it and pause the AI for this fan. */
 export async function recordHumanReply(accountId: string, fanId: string, msgId: string | null, text: string): Promise<void> {
