@@ -5,8 +5,8 @@ import { decrypt, encrypt, hmacHex, randomToken, safeEqual, sha256 } from "../..
 import { bus } from "../../lib/events.ts";
 import { HttpError, must, type Ctx } from "../../lib/http.ts";
 import { apiMessage, createOfmApi, type ImportHooks } from "../../lib/integrations/ofmapi.ts";
-import { checkVeniceKey, openRouterClient, veniceClient, type VeniceClient } from "../../lib/integrations/venice.ts";
-import { AI_MODELS, AI_NAME, OPENROUTER_MODELS, VENICE_MODELS, isOpenRouterKey, isOpenRouterModel } from "../../config/ai.ts";
+import { checkVeniceKey, clientFor, type VeniceClient } from "../../lib/integrations/venice.ts";
+import { AI_MODELS, AI_NAME, defaultModel, serviceOfKey, serviceOfModel } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
 import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, takesChats, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget, type SendMode } from "./types.ts";
 import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setOnlineWanted, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
@@ -819,12 +819,12 @@ export async function requireAccountAccess(ctx: Ctx, permission: TeamPermission 
 const KEY_SHAPE = /^\S{20,200}$/;
 export async function setAiKey(userId: number, raw: string, model?: string, check?: (key: string) => Promise<void>): Promise<{ last4: string }> {
   const key = raw.trim();
-  const openRouter = isOpenRouterKey(key);
-  const chosen = model ?? (openRouter ? OPENROUTER_MODELS : VENICE_MODELS)[0].id;
+  const service = serviceOfKey(key);
+  const chosen = model ?? defaultModel(service);
   if (!AI_MODELS.some((m) => m.id === chosen)) throw new HttpError(400, "Pick one of the listed models.");
   if (!KEY_SHAPE.test(key)) throw new HttpError(400, "That does not look like a Venice or OpenRouter API key.");
-  if (openRouter !== isOpenRouterModel(chosen)) throw new HttpError(400, openRouter ? "This is an OpenRouter key: pick one of the OpenRouter models." : "This model needs an OpenRouter key (it starts with sk-or-).");
-  await (check ?? ((k) => checkVeniceKey(k, chosen, openRouter ? "OpenRouter" : "Venice")))(key);
+  if (serviceOfModel(chosen) !== service) throw new HttpError(400, `This looks like a key of ${service}: pick one of the ${service} models.`);
+  await (check ?? ((k) => checkVeniceKey(k, chosen)))(key);
   await saveAiKey(userId, encrypt(key), key.slice(-4), chosen);
   return { last4: key.slice(-4) };
 }
@@ -840,8 +840,7 @@ export async function requireWriter(ownerUserId: number): Promise<void> {
 export async function aiClientFor(userId: number): Promise<VeniceClient | null> {
   const row = await getAiKey(userId);
   if (!row) return null;
-  const model = row.model ?? VENICE_MODELS[0].id;
-  return (isOpenRouterModel(model) ? openRouterClient : veniceClient)(decrypt(row.key_enc), model);
+  return clientFor(decrypt(row.key_enc), row.model ?? defaultModel("Venice"));
 }
 /** What the dashboard may show about the key: never the key itself. */
 export async function aiKeyInfo(userId: number): Promise<{ last4: string; model: string | null } | null> {

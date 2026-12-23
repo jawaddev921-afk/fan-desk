@@ -56,10 +56,13 @@ test("the assistant gets a ready client for the owner's key and nothing for a us
 test("an OpenRouter key goes with an OpenRouter model, never with a Venice one, and gets its own client", async () => {
   const OR = "sk-or-v1-abcdefghijklmnopqrstuvwxyz";
   await assert.rejects(svc.setAiKey(userA, OR, "venice-uncensored-1-2", ok), /pick one of the OpenRouter models/);
-  await assert.rejects(svc.setAiKey(userA, KEY, "thedrummer/cydonia-24b-v4.1", ok), /needs an OpenRouter key/);
+  await assert.rejects(svc.setAiKey(userA, KEY, "thedrummer/cydonia-24b-v4.1", ok), /pick one of the Venice models/);
   await svc.setAiKey(userA, OR, undefined, ok);
   const c = await svc.aiClientFor(userA);
   assert.deepEqual([c?.label, c?.model], ["openrouter", "cognitivecomputations/dolphin-mistral-24b-venice-edition"]);
+  await svc.setAiKey(userA, "gsk_abcdefghijklmnopqrstuvwxyz", undefined, ok); // a Groq key: its model without our "groq:", and little to read
+  const g = await svc.aiClientFor(userA);
+  assert.deepEqual([g?.label, g?.model, g?.small], ["groq", "qwen/qwen3.8-27b", true]);
   await svc.removeAiKey(userA);
 });
 

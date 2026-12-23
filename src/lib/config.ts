@@ -51,6 +51,9 @@ export const config = {
   get veniceBaseUrl() {
     return (process.env.VENICE_BASE_URL ?? "https://api.venice.ai/api/v1").replace(/\/+$/, "");
   },
+  get groqBaseUrl() {
+    return (process.env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1").replace(/\/+$/, "");
+  },
   get openRouterBaseUrl() {
     return (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
   },

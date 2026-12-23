@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { EyeIcon, EyeOffIcon, LockIcon, SparkIcon } from "@/components/common/icons.tsx";
 import { Select } from "@/components/common/Select.tsx";
-import { AI_MODELS, AI_NAME, OPENROUTER_MODELS, VENICE_MODELS, isOpenRouterKey, isOpenRouterModel } from "@/config/ai.ts";
+import { AI_MODELS, AI_NAME, defaultModel, serviceOfKey, serviceOfModel } from "@/config/ai.ts";
 import type { MeView } from "../types.ts";
 import { useSession } from "./session.tsx";
 import { can } from "../types.ts";
@@ -12,7 +12,7 @@ import { can } from "../types.ts";
 export function AiEngineCard() {
   const { me, call, run, setMe, setFlash } = useSession();
   const { confirm } = useDialogs();
-  const [model, setModel] = useState<string>(VENICE_MODELS[0].id);
+  const [model, setModel] = useState<string>(defaultModel("Venice"));
   const [key, setKey] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -20,11 +20,11 @@ export function AiEngineCard() {
   if (me.role === "chatter") return null;
 
   const mine = me.aiKey;
-  const service = (id: string | null) => (id && isOpenRouterModel(id) ? "OpenRouter" : "Venice");
+  const service = (id: string | null) => serviceOfModel(id ?? "");
   // the key says which service it is for: pick a model that goes with it
   const typeKey = (v: string) => {
     setKey(v);
-    if (v.trim() && isOpenRouterKey(v) !== isOpenRouterModel(model)) setModel((isOpenRouterKey(v) ? OPENROUTER_MODELS : VENICE_MODELS)[0].id);
+    if (v.trim() && serviceOfKey(v) !== serviceOfModel(model)) setModel(defaultModel(serviceOfKey(v)));
   };
   const local = me.aiProvider === "ollama" ? `Local model (${me.aiModel})` : me.aiProvider === "demo" ? `Free demo model (${me.aiModel})` : "No key yet";
   const save = async (e: FormEvent) => {
@@ -56,7 +56,7 @@ export function AiEngineCard() {
         <span className="engine-icon" aria-hidden="true"><SparkIcon /></span>
         <div className="grow">
           <h3 id="engine-title">{AI_NAME} writes with</h3>
-          <p className="muted">Add your Venice or OpenRouter API key and every draft for your accounts is written with it. The models listed here do not refuse explicit chats. Venice keeps no prompt or reply; on OpenRouter only providers that do not collect chats are used.</p>
+          <p className="muted">Add your Venice or OpenRouter API key and every draft for your accounts is written with it. The Venice and OpenRouter models listed here do not refuse explicit chats. A free Groq key works for testing only. Venice keeps no prompt or reply; on OpenRouter only providers that do not collect chats are used.</p>
         </div>
         {mine ? <span className="pill ok">{service(mine.model)} · your key</span> : <span className="pill warn">{local}</span>}
       </div>

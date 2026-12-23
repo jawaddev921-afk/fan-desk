@@ -281,6 +281,7 @@ const BOT_REASON = "Fan is suspicious";
 // ---- preview: what the writer would answer to a made-up fan message (nothing is stored, sent or counted)
 export type Preview = { reply: string; needsHuman: boolean; reason: string; intent: string; summary: string; model: string };
 
+const SMALL_PROFILE = { maxExamples: 6, maxChars: 5500 };
 export type Turn = { from: "fan" | "creator"; text: string };
 
 /** The draft for the last fan message of a made-up chat (a string is a chat of one message). Nothing is saved or sent. */
@@ -296,7 +297,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   const history: Message[] = turns.map((t, i) => ({ id: i, account_id: accountId, fan_id: "preview", direction: t.from === "fan" ? "in" : "out", source: t.from === "fan" ? "fan" : "human", text: t.text, of_id: null, created_at: now - (turns.length - i) * 60_000, media: [], price: null, opened: false }));
   const own = await aiClientFor(account.user_id); // the owner's own Venice key, if they added one in the Jazz tab
   const demo = own ? null : config.demoAi;
-  const profile = await writerContext(accountId, message, demo ? { maxExamples: 6, maxChars: 5500 } : undefined); // the free demo model reads only about 8,000 tokens a minute: a short profile and a short history let two or three drafts fit in it
+  const profile = await writerContext(accountId, message, demo || own?.small ? SMALL_PROFILE : undefined); // the free demo model reads only about 8,000 tokens a minute: a short profile and a short history let two or three drafts fit in it
   const banned = followUp ? null : restrictedTopic(message);
   if (banned) {
     const warn = turns.slice(0, -1).some((t) => t.from === "fan" && restrictedTopic(t.text)) ? null : banned.warning; // one warning, then a person
@@ -310,7 +311,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   let decision: AssistantDecision;
   let usage: Usage;
   try {
-    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : ""), profile.fallback, profile.closest, client));
+    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : ""), profile.fallback, profile.closest, client));
   } catch (err) {
     throw new HttpError(502, `The writer is not available: ${err instanceof Error ? err.message.slice(0, 160) : "unknown error"}`);
   }
@@ -345,7 +346,8 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   if (Date.now() - last.created_at > STALE_MS) return;
 
   const settings = parseSettings(account.settings);
-  const profile = await writerContext(accountId, last.text);
+  const client = await aiClientFor(account.user_id);
+  const profile = await writerContext(accountId, last.text, client?.small ? SMALL_PROFILE : undefined);
   const banned = restrictedTopic(last.text);
   if (banned) {
     const warnedAt = await lastWarning(accountId, fanId, Date.now() - 30 * DAY_MS);
@@ -368,7 +370,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     return;
   }
   const known = factsBlock(await factsOf(accountId, fanId)); // what is noted about this fan (Insights)
-  const { decision, usage } = await decideReply(settings, fan, history, profile.text + known, profile.fallback, profile.closest, await aiClientFor(account.user_id));
+  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known, profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
   await rescore(accountId, fanId);
@@ -714,10 +716,11 @@ async function ollamaJson(system: string, user: string, schema: object): Promise
 }
 
 /** Reads this fan's chat with the owner's own Venice key (or the local Ollama in development) and stores what it finds (never overwrites a person's notes). Returns how many were added. */
-export async function fillFacts(accountId: string, fanId: string): Promise<{ added: number }> {
+export async function fillFacts(accountId: string, fanId: string, byItself = false): Promise<{ added: number }> {
   const account = await getAccount(accountId);
   const client = account ? await aiClientFor(account.user_id) : null;
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice or OpenRouter key to read the chat: the owner adds it in the Jazz tab.");
+  if (byItself && client?.small) return { added: 0 }; // its few requests a day are kept for replies
   const history = await recentMessages(accountId, fanId, 120);
   if (history.filter((m) => m.direction === "in").length < 2) throw new HttpError(400, "There is not enough in this chat yet to learn anything from.");
   const fanTexts = history.filter((m) => m.direction === "in").map((m) => m.text.replace(/\s+/g, " ").slice(0, 400));
@@ -776,7 +779,7 @@ export async function runAutoFacts(): Promise<void> {
       await store.markAiFacts(f.account_id, f.fan_id);
       try {
         await rateLimit(`auto-facts:${f.account_id}`, AUTO_AI_PER_DAY, DAY_MS);
-        await fillFacts(f.account_id, f.fan_id);
+        await fillFacts(f.account_id, f.fan_id, true);
       } catch (err) {
         if (!(err instanceof HttpError && (err.status === 400 || err.status === 429))) console.error(`[facts] AI ${f.account_id}/${f.fan_id}:`, err); // 400: too little to read; 429: the day's reads are used
       }

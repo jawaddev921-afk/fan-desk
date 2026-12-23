@@ -17,7 +17,7 @@ const server = http.createServer(async (req, res) => {
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 process.env.VENICE_BASE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1/`;
 process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/or/v1`;
-const { openRouterClient, veniceClient, checkVeniceKey } = await import("../../../src/lib/integrations/venice.ts");
+const { clientFor, veniceClient, checkVeniceKey } = await import("../../../src/lib/integrations/venice.ts");
 after(() => server.close());
 
 test("a chat call sends the model, both messages and a strict JSON schema with the key as a bearer token, and reads the usage", async () => {
@@ -70,13 +70,13 @@ test("the free demo mode uses its own base URL, asks for a plain JSON object and
 });
 
 test("OpenRouter: only providers that do not collect chats, a plain JSON answer, and errors that name OpenRouter", async () => {
-  await openRouterClient("or_KEY", "a/b").chat("be her", "hello", { type: "object" });
+  await clientFor("or_KEY", "a/b").chat("be her", "hello", { type: "object" });
   const { auth, body } = sent.at(-1)!;
   assert.deepEqual([auth, body.provider, body.response_format], ["Bearer or_KEY", { data_collection: "deny" }, { type: "json_object" }]);
   status = 402;
   try {
-    await assert.rejects(checkVeniceKey("or_KEY", "a/b", "OpenRouter"), /OpenRouter accepted this key, but the account has no credits/);
-    await assert.rejects(openRouterClient("or_KEY", "a/b").chat("s", "u", {}), /^Error: OpenRouter HTTP 402$/);
+    await assert.rejects(checkVeniceKey("or_KEY", "a/b"), /OpenRouter accepted this key, but the account has no credits/);
+    await assert.rejects(clientFor("or_KEY", "a/b").chat("s", "u", {}), /^Error: OpenRouter HTTP 402$/);
   } finally {
     status = 200;
   }
