@@ -75,7 +75,7 @@ test("with no key of their own and no local model, Try says what to do", async (
   const keep = process.env.AI_PROVIDER;
   process.env.AI_PROVIDER = "none";
   try {
-    await assert.rejects(previewReply("acct_prev", "hello"), /No AI key yet\. Add your Venice key in the Jazz tab/);
+    await assert.rejects(previewReply("acct_prev", "hello"), /No AI key yet\. Add your Venice or OpenRouter key in the Jazz tab/);
   } finally {
     process.env.AI_PROVIDER = keep;
   }

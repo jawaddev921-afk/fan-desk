@@ -191,7 +191,7 @@ test("someone we did not know likes a post: he joins the fan list, not the inbox
 
 test("replies cannot be switched on with nothing to write with; when the writer fails, a person gets the chat", async () => {
   await fresh();
-  await assert.rejects(creator.updateFlags(user.id, A, { handleChats: true }), /adds a Venice key/);
+  await assert.rejects(creator.updateFlags(user.id, A, { handleChats: true }), /adds a Venice or OpenRouter key/);
   assert.equal((await accounts.getAccount(A))!.ai_enabled, 0);
   await db.run("INSERT INTO ai_keys (user_id, key_enc, key_last4, model, created_at) VALUES (?, ?, '0000', NULL, 1)", [user.id, encrypt("venice-test")]);
   await creator.updateFlags(user.id, A, { handleChats: true });

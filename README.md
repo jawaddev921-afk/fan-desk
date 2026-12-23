@@ -46,7 +46,7 @@ npm run build && npm start  # the same app as it ships (production)
 ```
 
 - **Back up `APP_SECRET`.** Without it, saved keys cannot be decrypted.
-- Drafts are written with the user's own Venice key (Jazz tab). For free local tests set `AI_PROVIDER=ollama`.
+- Drafts are written with the user's own Venice or OpenRouter key (Jazz tab). For free local tests set `AI_PROVIDER=ollama`.
 - Webhooks need a public **HTTPS** address: set `PUBLIC_URL` (for local tests: `cloudflared tunnel --url http://localhost:3000`),
   then press *Register webhook* on the Connection page. Webhooks need an OFMAPI plan that includes them.
   The endpoint is `{PUBLIC_URL}/api/webhooks/ofmapi/<token>`.
@@ -71,6 +71,6 @@ npm run check    # typecheck + architecture boundaries (docs/adr/0001, docs/adr/
 ## Limits (v1)
 
 - Postgres via `DATABASE_URL` (`npm run db:dev` locally).
-- AI cost is paid by whoever owns the Venice key a user adds in the Jazz tab. Per-account usage is shown in Assistant settings.
+- AI cost is paid by whoever owns the Venice or OpenRouter key a user adds in the Jazz tab. Per-account usage is shown in Assistant settings.
 - Not built yet: sending Super Mass messages, Flows on real chats, commission calculation, billing for your own customers.
 - Check OnlyFans' current terms on AI and automation before using auto mode; the risk sits with the creator's account.

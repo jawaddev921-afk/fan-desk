@@ -245,8 +245,8 @@ export function TryWriter({ accountId, creator, view, handleChats, onClose }: { 
 
   return (
     <Modal size="xl" title={`Try ${AI_NAME}`} onClose={onClose} footer={<><span className="muted grow">Simulation only: nothing is saved or sent to a real fan.</span>{pane === "chat" && <button type="button" disabled={busy} onClick={() => setSim(newSim({ name: sim.fan.name, spend: 0, subscribedDays: sim.fan.subscribedDays, tags: [], lists: [] }, Date.now()))}>Start over</button>}<button type="button" className="primary" onClick={onClose}>Done</button></>}>
-      {me && !me.aiKey && me.aiProvider === "none" && <div className="note" role="status">{AI_NAME} cannot write drafts yet. <Link href="/assistant">Add your Venice key in the {AI_NAME} tab</Link>, then try again.</div>}
-      {me && !me.aiKey && me.aiProvider === "demo" && <div className="note" role="status">This is a free demo model: it shows the workflow but refuses explicit chats. <Link href="/assistant">Add a Venice key</Link> for the real {AI_NAME}.</div>}
+      {me && !me.aiKey && me.aiProvider === "none" && <div className="note" role="status">{AI_NAME} cannot write drafts yet. <Link href="/assistant">Add your Venice or OpenRouter key in the {AI_NAME} tab</Link>, then try again.</div>}
+      {me && !me.aiKey && me.aiProvider === "demo" && <div className="note" role="status">This is a free demo model: it shows the workflow but refuses explicit chats. <Link href="/assistant">Add a Venice or OpenRouter key</Link> for the real {AI_NAME}.</div>}
       <div className="seg sim-tabs" role="tablist" aria-label="Playground">
         <button type="button" role="tab" aria-selected={pane === "chat"} className={pane === "chat" ? "active" : ""} onClick={() => setPane("chat")}>Chat practice</button>
         <button type="button" role="tab" aria-selected={pane === "mass"} className={pane === "mass" ? "active" : ""} onClick={() => setPane("mass")}>Mass message</button>

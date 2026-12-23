@@ -5,8 +5,8 @@ import { decrypt, encrypt, hmacHex, randomToken, safeEqual, sha256 } from "../..
 import { bus } from "../../lib/events.ts";
 import { HttpError, must, type Ctx } from "../../lib/http.ts";
 import { apiMessage, createOfmApi, type ImportHooks } from "../../lib/integrations/ofmapi.ts";
-import { checkVeniceKey, veniceClient, type VeniceClient } from "../../lib/integrations/venice.ts";
-import { AI_NAME, VENICE_MODELS } from "../../config/ai.ts";
+import { checkVeniceKey, openRouterClient, veniceClient, type VeniceClient } from "../../lib/integrations/venice.ts";
+import { AI_MODELS, AI_NAME, OPENROUTER_MODELS, VENICE_MODELS, isOpenRouterKey, isOpenRouterModel } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
 import { ROLE_RANK, TEAM_PERMISSIONS, isTeamPermission, takesChats, type TeamPermission, type TeamRole, type TeamActivityItem, type TeamPerformanceRow, type EventSeverity, type TeamLeave, type TeamLeaves, type TeamAlerts, type TeamReplyTarget, type SendMode } from "./types.ts";
 import { accountForMember, accessibleAccounts, accessibleAccount, countImportCalls, importBlock, tripImport, activateMember, addPendingMember, inviteOf, membershipOf, ownerOfInvite, saveInvite, accountsOfUser, deleteAccountsOfUser, deleteConnection, disableAi, getAccount, getConnection, getConnectionByToken, insertAccount, insertConnection, ownedAccount, setAccountAvatar, setOnlineWanted, setWebhookError, setWebhookRegistered, updateAccountProfile, updateConnectionKey, deleteAiKey, getAiKey, saveAiKey, ensureRoles, roleNamed, roleNamedCI, getRole, insertRole, renameRole, setRolePermissions, syncMembersOfRole, renameMembersRole, reassignMembersRole, deleteRole, getMemberRow, getRemovedMemberRow, setMemberRole, setMemberAccounts, updateMemberProfile, removeMember, restoreMember, replyMinutesOf, setReplyMinutes, fanHolder, insertAlert, alertsOf, unreadAlerts, markAlertsRead, membersWithRole, releaseMemberWork, moveChats, insertLeave, getLeave, leavesOf, setLeaveStatus, awayUserIds, ownLeaveOverlap, chatsHeldBy, setAutoPaused, clearAutoPaused, parsePermissions, addActivity, activityOf, escalationEvents, performanceOf, userLabel, membersOf, type Account, type TeamMember } from "./queries.ts";
@@ -815,14 +815,16 @@ export async function requireAccountAccess(ctx: Ctx, permission: TeamPermission 
   return must(await accessibleAccount(ctx.user.id, id, permission), "Not found");
 }
 
-// ---- the user's own Venice key: validated, stored encrypted, handed to the assistant only as a ready client
+// ---- the user's own Venice or OpenRouter key: validated, stored encrypted, handed to the assistant only as a ready client
 const KEY_SHAPE = /^\S{20,200}$/;
 export async function setAiKey(userId: number, raw: string, model?: string, check?: (key: string) => Promise<void>): Promise<{ last4: string }> {
   const key = raw.trim();
-  const chosen = model ?? VENICE_MODELS[0].id;
-  if (!VENICE_MODELS.some((m) => m.id === chosen)) throw new HttpError(400, "Pick one of the listed Venice models.");
-  if (!KEY_SHAPE.test(key)) throw new HttpError(400, "That does not look like a Venice API key.");
-  await (check ?? ((k) => checkVeniceKey(k, chosen)))(key);
+  const openRouter = isOpenRouterKey(key);
+  const chosen = model ?? (openRouter ? OPENROUTER_MODELS : VENICE_MODELS)[0].id;
+  if (!AI_MODELS.some((m) => m.id === chosen)) throw new HttpError(400, "Pick one of the listed models.");
+  if (!KEY_SHAPE.test(key)) throw new HttpError(400, "That does not look like a Venice or OpenRouter API key.");
+  if (openRouter !== isOpenRouterModel(chosen)) throw new HttpError(400, openRouter ? "This is an OpenRouter key: pick one of the OpenRouter models." : "This model needs an OpenRouter key (it starts with sk-or-).");
+  await (check ?? ((k) => checkVeniceKey(k, chosen, openRouter ? "OpenRouter" : "Venice")))(key);
   await saveAiKey(userId, encrypt(key), key.slice(-4), chosen);
   return { last4: key.slice(-4) };
 }
@@ -832,12 +834,14 @@ export async function removeAiKey(userId: number): Promise<void> {
 /** Asked when replies are switched on: without a connection and something to write with, the switch would be on and no fan would ever get an answer. */
 export async function requireWriter(ownerUserId: number): Promise<void> {
   await requireConnection(ownerUserId);
-  if (config.aiProvider === "none" && !(await getAiKey(ownerUserId))) throw new HttpError(400, `${AI_NAME} cannot write yet: the owner adds a Venice key in the ${AI_NAME} tab first.`);
+  if (config.aiProvider === "none" && !(await getAiKey(ownerUserId))) throw new HttpError(400, `${AI_NAME} cannot write yet: the owner adds a Venice or OpenRouter key in the ${AI_NAME} tab first.`);
 }
-/** A ready Venice client with this user's own key, or null when they have not added one. */
+/** A ready client with this user's own Venice or OpenRouter key, or null when they have not added one. */
 export async function aiClientFor(userId: number): Promise<VeniceClient | null> {
   const row = await getAiKey(userId);
-  return row ? veniceClient(decrypt(row.key_enc), row.model ?? VENICE_MODELS[0].id) : null;
+  if (!row) return null;
+  const model = row.model ?? VENICE_MODELS[0].id;
+  return (isOpenRouterModel(model) ? openRouterClient : veniceClient)(decrypt(row.key_enc), model);
 }
 /** What the dashboard may show about the key: never the key itself. */
 export async function aiKeyInfo(userId: number): Promise<{ last4: string; model: string | null } | null> {

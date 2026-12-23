@@ -37,7 +37,7 @@ test("the default model is the cheap one; an unknown model, a junk key or a key 
   await svc.setAiKey(userB, KEY, undefined, ok);
   assert.equal((await svc.aiKeyInfo(userB))?.model, "venice-uncensored-1-2");
   await svc.removeAiKey(userB);
-  await assert.rejects(svc.setAiKey(userB, KEY, "some-other-model", ok), /listed Venice models/);
+  await assert.rejects(svc.setAiKey(userB, KEY, "some-other-model", ok), /listed models/);
   await assert.rejects(svc.setAiKey(userB, "short", undefined, ok), /does not look like a Venice/);
   await assert.rejects(svc.setAiKey(userB, KEY, undefined, async () => { throw new Error("401"); }), /401/);
   assert.equal(await svc.aiKeyInfo(userB), null);
@@ -51,6 +51,16 @@ test("the assistant gets a ready client for the owner's key and nothing for a us
   await svc.removeAiKey(userA);
   assert.equal(await svc.aiClientFor(userA), null);
   assert.equal(await svc.aiKeyInfo(userA), null);
+});
+
+test("an OpenRouter key goes with an OpenRouter model, never with a Venice one, and gets its own client", async () => {
+  const OR = "sk-or-v1-abcdefghijklmnopqrstuvwxyz";
+  await assert.rejects(svc.setAiKey(userA, OR, "venice-uncensored-1-2", ok), /pick one of the OpenRouter models/);
+  await assert.rejects(svc.setAiKey(userA, KEY, "thedrummer/cydonia-24b-v4.1", ok), /needs an OpenRouter key/);
+  await svc.setAiKey(userA, OR, undefined, ok);
+  const c = await svc.aiClientFor(userA);
+  assert.deepEqual([c?.label, c?.model], ["openrouter", "cognitivecomputations/dolphin-mistral-24b-venice-edition"]);
+  await svc.removeAiKey(userA);
 });
 
 test("replacing a key keeps one row per user", async () => {

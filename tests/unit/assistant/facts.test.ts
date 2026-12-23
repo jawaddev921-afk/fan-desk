@@ -85,7 +85,7 @@ test("a fact is stored once (same text, any case), is scoped to its account and 
 });
 
 test("Fill with AI needs the owner's Venice key and enough chat, then stores what the model found (AI-marked) without doubling it", async () => {
-  await assert.rejects(fillFacts(A, "2"), /Venice key/);
+  await assert.rejects(fillFacts(A, "2"), /Venice or OpenRouter key/);
   await svc.setAiKey(user.id, "vn_abcdefghijklmnopqrstuvwxyz012345", "venice-uncensored-1-2", async () => {});
   await assert.rejects(fillFacts(A, "2"), /not enough/);
   await inbox.addMessage(A, "2", "in", "fan", "my dog moose loves the beach", { ofId: "m1", createdAt: 1000 });
@@ -120,7 +120,7 @@ test("in development the local Ollama reads the chat when the owner has no Venic
   await inbox.addMessage("acct_ollama", "9", "in", "fan", "i live in leeds", { ofId: "o1", createdAt: 1000 });
   await inbox.addMessage("acct_ollama", "9", "in", "fan", "i love roleplay", { ofId: "o2", createdAt: 2000 });
   assert.equal(process.env.AI_PROVIDER, "none");
-  await assert.rejects(fillFacts("acct_ollama", "9"), /Venice key/); // production: no key, no read
+  await assert.rejects(fillFacts("acct_ollama", "9"), /Venice or OpenRouter key/); // production: no key, no read
   process.env.AI_PROVIDER = "ollama";
   process.env.OLLAMA_URL = `http://127.0.0.1:${(ollama.address() as { port: number }).port}`;
   try {

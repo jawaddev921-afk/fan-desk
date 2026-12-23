@@ -36,7 +36,7 @@ const AssistantDecision = z.object({
 });
 type AssistantDecision = z.infer<typeof AssistantDecision>;
 type Usage = { model: string; input: number; output: number };
-const NO_KEY = "No AI key yet. Add your Venice key in the Jazz tab.";
+const NO_KEY = "No AI key yet. Add your Venice or OpenRouter key in the Jazz tab.";
 
 function systemPrompt(s: Settings, profile: string): string {
   const menu = s.menu.map((m) => `- ${m.item}: $${m.price}${m.details ? ` (${m.details})` : ""}`).join("\n");
@@ -136,9 +136,9 @@ async function decideVenice(s: Settings, fan: Fan, history: Message[], profile: 
   const usage = { model: `${client.label ?? "venice"}:${client.model}`, input: r.input, output: r.output };
   try {
     const parsed = AssistantDecision.safeParse(JSON.parse(r.content.replace(/^```(?:json)?\s*|\s*```$/g, "")));
-    return { decision: parsed.success ? parsed.data : HANDOFF("invalid JSON from Venice"), usage };
+    return { decision: parsed.success ? parsed.data : HANDOFF("invalid JSON from the model"), usage };
   } catch {
-    return { decision: HANDOFF("invalid JSON from Venice"), usage };
+    return { decision: HANDOFF("invalid JSON from the model"), usage };
   }
 }
 
@@ -254,10 +254,12 @@ export function priceNotOnMenu(reply: string, menu: MenuItem[]): boolean {
   return found.some((p) => !allowed.has(p));
 }
 
-// USD per million tokens (input, output), Venice list prices.
+// USD per million tokens (input, output), list prices.
 const PRICES: [RegExp, number, number][] = [
   [/^venice:venice-uncensored-1-2$/, 0.2, 0.9],
   [/^venice:venice-uncensored-role-play$/, 0.5, 2],
+  [/^openrouter:cognitivecomputations\/dolphin-mistral-24b-venice-edition$/, 0.1, 0.45],
+  [/^openrouter:thedrummer\/cydonia-24b-v4\.1$/, 0.3, 0.5],
 ];
 
 export function estimateCostUsd(model: string, input: number, output: number): number {
@@ -694,7 +696,7 @@ async function ollamaJson(system: string, user: string, schema: object): Promise
 export async function fillFacts(accountId: string, fanId: string): Promise<{ added: number }> {
   const account = await getAccount(accountId);
   const client = account ? await aiClientFor(account.user_id) : null;
-  if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice key to read the chat: the owner adds it in the Jazz tab.");
+  if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice or OpenRouter key to read the chat: the owner adds it in the Jazz tab.");
   const history = await recentMessages(accountId, fanId, 120);
   if (history.filter((m) => m.direction === "in").length < 2) throw new HttpError(400, "There is not enough in this chat yet to learn anything from.");
   const fanTexts = history.filter((m) => m.direction === "in").map((m) => m.text.replace(/\s+/g, " ").slice(0, 400));
@@ -783,7 +785,7 @@ export async function writeForFan(accountId: string, fanId: string, hints: Write
   const history = await recentMessages(accountId, fanId, 30);
   if (!history.length) throw new HttpError(400, "There is no chat to answer yet.");
   const client = await aiClientFor(account.user_id);
-  if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice key to write: the owner adds it in the Jazz tab.");
+  if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice or OpenRouter key to write: the owner adds it in the Jazz tab.");
   const settings = parseSettings(account.settings);
   const lastFan = [...history].reverse().find((m) => m.source === "fan") ?? history.at(-1)!;
   const profile = await writerContext(accountId, lastFan.text);

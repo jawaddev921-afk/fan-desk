@@ -12,12 +12,16 @@ export type VeniceClient = {
   chat(system: string, user: string, schema: object, signal?: AbortSignal): Promise<{ content: string; input: number; output: number }>;
 };
 
+/** OpenRouter: the same API with a plain JSON answer; `data_collection: deny` uses only providers that do not keep or train on the chats. */
+export const openRouterClient = (apiKey: string, model: string): VeniceClient =>
+  veniceClient(apiKey, model, { baseUrl: config.openRouterBaseUrl, jsonObject: true, name: "OpenRouter" });
+
 /** `opts` is for another OpenAI-compatible service (the free demo model): its own base URL, and a plain JSON-object answer with the schema written into the prompt (such services do not all honour json_schema). */
-export function veniceClient(apiKey: string, model: string, opts: { baseUrl?: string; jsonObject?: boolean } = {}): VeniceClient {
+export function veniceClient(apiKey: string, model: string, opts: { baseUrl?: string; jsonObject?: boolean; name?: "OpenRouter" } = {}): VeniceClient {
   return {
     kind: "venice",
     model,
-    label: opts.jsonObject ? "demo" : undefined,
+    label: opts.name ? "openrouter" : opts.jsonObject ? "demo" : undefined,
     async chat(system, user, schema, signal = AbortSignal.timeout(60_000)) {
       const send = () => fetch(`${opts.baseUrl ?? config.veniceBaseUrl}/chat/completions`, {
         method: "POST",
@@ -28,6 +32,7 @@ export function veniceClient(apiKey: string, model: string, opts: { baseUrl?: st
           max_tokens: opts.jsonObject ? 800 : 500,
           // gpt-oss "thinks" before it answers and the thinking counts against max_tokens: a long job could leave the JSON cut off (Groq answers 400). Low effort keeps it short.
           ...(opts.jsonObject && /gpt-oss/i.test(model) ? { reasoning_effort: "low" } : {}),
+          ...(opts.name ? { provider: { data_collection: "deny" } } : {}),
           messages: [{ role: "system", content: opts.jsonObject ? `${system}\n\nAnswer with ONLY one JSON object that matches this JSON schema, nothing else:\n${JSON.stringify(schema)}` : system }, { role: "user", content: user }],
           response_format: opts.jsonObject ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "decision", strict: true, schema } },
         }),
@@ -40,8 +45,8 @@ export function veniceClient(apiKey: string, model: string, opts: { baseUrl?: st
         res = await send();
       }
       // never put the response body or the key in the error: it ends up in logs
-      if (res.status === 429) throw new Error(`${opts.jsonObject ? "The free demo model" : "Venice"} is busy right now (rate limit): wait a minute and send again`);
-      if (!res.ok) throw new Error(`${opts.jsonObject ? "Free demo model" : "Venice"} HTTP ${res.status}`);
+      if (res.status === 429) throw new Error(`${opts.name ?? (opts.jsonObject ? "The free demo model" : "Venice")} is busy right now (rate limit): wait a minute and send again`);
+      if (!res.ok) throw new Error(`${opts.name ?? (opts.jsonObject ? "Free demo model" : "Venice")} HTTP ${res.status}`);
       const data: any = await res.json();
       return { content: String(data?.choices?.[0]?.message?.content ?? ""), input: data?.usage?.prompt_tokens ?? 0, output: data?.usage?.completion_tokens ?? 0 };
     },
@@ -49,19 +54,20 @@ export function veniceClient(apiKey: string, model: string, opts: { baseUrl?: st
 }
 
 /** One tiny call (1 output token) to see that the key works with this model. Throws a plain message the user can act on. */
-export async function checkVeniceKey(apiKey: string, model: string): Promise<void> {
+export async function checkVeniceKey(apiKey: string, model: string, service: "Venice" | "OpenRouter" = "Venice"): Promise<void> {
+  const [baseUrl, page] = service === "OpenRouter" ? [config.openRouterBaseUrl, "openrouter.ai/settings"] : [config.veniceBaseUrl, "venice.ai/settings/api"];
   try {
-    const res = await fetch(`${config.veniceBaseUrl}/chat/completions`, {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
       signal: AbortSignal.timeout(20_000),
     });
-    if (res.status === 401 || res.status === 403) throw new HttpError(400, "Venice did not accept this key. Copy it again from venice.ai/settings/api.");
-    if (res.status === 402) throw new HttpError(400, "Venice accepted this key, but the account has no credits. Add credits at venice.ai/settings/api, then save the key again.");
-    if (!res.ok) throw new HttpError(502, `Venice could not check the key (HTTP ${res.status}). Try again in a moment.`);
+    if (res.status === 401 || res.status === 403) throw new HttpError(400, `${service} did not accept this key. Copy it again from ${page}.`);
+    if (res.status === 402) throw new HttpError(400, `${service} accepted this key, but the account has no credits. Add credits at ${page}, then save the key again.`);
+    if (!res.ok) throw new HttpError(502, `${service} could not check the key (HTTP ${res.status}). Try again in a moment.`);
   } catch (err) {
     if (err instanceof HttpError) throw err;
-    throw new HttpError(502, "Could not reach Venice to check the key. Try again in a moment.");
+    throw new HttpError(502, `Could not reach ${service} to check the key. Try again in a moment.`);
   }
 }
