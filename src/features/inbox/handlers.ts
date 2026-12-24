@@ -2,6 +2,7 @@
 import "server-only";
 import { z } from "zod";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
+import { shrink } from "../../lib/image.ts";
 import { takesChats, type TeamPermission } from "../accounts/types.ts";
 import { assertOwnChat, ownChatsOnly, requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { addFact, holderOfMessage, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting } from "./queries.ts";
@@ -65,7 +66,7 @@ export const avatarHandler: Handler = async (ctx) => {
   if (!fan || !isAvatarUrl(fan.avatar_url)) throw new HttpError(404, "Not found");
   let res: Response;
   try {
-    res = await fetch(fan.avatar_url, { signal: AbortSignal.timeout(8_000) });
+    res = await shrink(await fetch(fan.avatar_url, { signal: AbortSignal.timeout(8_000) }), 192);
   } catch {
     return noPhoto(); // the page falls back to initials
   }
@@ -91,7 +92,7 @@ export const mediaHandler: Handler = async (ctx) => {
   const type = res.headers.get("content-type") ?? "";
   if (!/^(image|video|audio)\//.test(type)) throw new HttpError(415, "Not a media file");
   const part = res.status === 206 ? res.headers.get("content-range") : null; // a part of a video
-  return new Response(res.body, { status: part ? 206 : 200, headers: { "Content-Type": type, "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", ...(part && { "Content-Range": part, "Accept-Ranges": "bytes" }) } });
+  return new Response(res.body, { status: part ? 206 : 200, headers: { "Content-Type": type, "Cache-Control": "private, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff", ...(part && { "Content-Range": part, "Accept-Ranges": "bytes" }) } });
 };
 
 // ---- who answers this fan: the AI or a person

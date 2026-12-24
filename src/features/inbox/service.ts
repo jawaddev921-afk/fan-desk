@@ -1,6 +1,7 @@
 // Inbox logic: fans and messages (live and from sync), scoring, and the events OFMAPI pushes to the webhook.
 import "server-only";
 import { bus } from "../../lib/events.ts";
+import { shrink } from "../../lib/image.ts";
 import { singleton } from "../../lib/singleton.ts";
 import { HttpError } from "../../lib/http.ts";
 import { apiFor, pauseAuto, recordEvent, requirePermission, sendsAlone } from "../accounts/service.ts";
@@ -510,6 +511,7 @@ async function withDownloadSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const PHOTO_PX = 1000; // the widest box in a chat is under 500 px, twice that for sharp screens
 const VIDEO_PART = 2 * 1024 * 1024;
 /** The part of a video a browser asks for, 2 MB at most: it asks for "all of it" just to draw the first picture, and every byte passes through our server. It asks again while someone plays it. */
 function videoPart(range: string | null | undefined): string | undefined {
@@ -549,7 +551,7 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
     res = item?.url && !item.gone ? await api.download(item.url, range) : null;
   }
   if (!res || !res.ok) return null;
-  return foreign ? blurred(res) : res;
+  return foreign ? blurred(res) : shrink(res, PHOTO_PX);
 }
 
 /** The picture shrunk to 16 pixels and drawn large again. The detail is gone before it leaves the server, so nothing in the browser can bring it back. */

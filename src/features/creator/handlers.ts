@@ -2,6 +2,7 @@
 import "server-only";
 import { z } from "zod";
 import { config } from "../../lib/config.ts";
+import { shrink } from "../../lib/image.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { setSendModes } from "../accounts/queries.ts";
 import { assertMayStartAuto, recordEvent, requireAccountAccess, requirePermission } from "../accounts/service.ts";
@@ -139,7 +140,7 @@ export const photoHandler: Handler = async (ctx) => {
   if (!isAvatarUrl(account.avatar_url)) throw new HttpError(404, "Not found");
   let res: Response;
   try {
-    res = await fetch(account.avatar_url, { signal: AbortSignal.timeout(8_000) });
+    res = await shrink(await fetch(account.avatar_url, { signal: AbortSignal.timeout(8_000) }), 256);
   } catch {
     throw new HttpError(404, "Photo not available");
   }
