@@ -4,12 +4,17 @@ import { money } from "@/lib/client/format.ts";
 import { useRef } from "react";
 import type { OutboxView } from "../types.ts";
 
-/** An AI draft waiting for approval, or a send that failed / has an unknown result. */
+/** What goes out with a draft: "8 photos and videos, locked for $14.99". Empty when it is only words. */
+export const attachedTo = (item: OutboxView): string => {
+  const files = item.media?.length ?? 0;
+  return [files && `${files} ${files === 1 ? "photo or video" : "photos and videos"}`, item.price ? `locked for ${money(item.price)}` : files && "free"].filter(Boolean).join(", ");
+};
+
+/** An AI draft waiting for approval that is not in the reply box (a second one, or for someone who cannot reply), or a send that failed / has an unknown result. */
 export function DraftCard({ item, busy, onApprove, onReject, canApprove = true }: { item: OutboxView; busy: boolean; onApprove(text: string): void; onReject(): void; canApprove?: boolean }) {
   const text = useRef<HTMLTextAreaElement>(null);
   const draft = item.status === "draft";
-  const files = item.media?.length ?? 0;
-  const attached = files || item.price ? <div className="muted">{[files && `${files} ${files === 1 ? "photo or video" : "photos and videos"}`, item.price ? `locked for ${money(item.price)}` : files && "free"].filter(Boolean).join(", ")}</div> : null;
+  const attached = attachedTo(item) ? <div className="muted">{attachedTo(item)}</div> : null;
   return (
     <div className="draft">
       <div className="label">
@@ -24,7 +29,7 @@ export function DraftCard({ item, busy, onApprove, onReject, canApprove = true }
       </div>
       {draft ? (
         <>
-          <div className="msg out">{item.text}</div>
+          {!canApprove && <div className="msg out">{item.text}</div>}
           {attached}
           {canApprove ? (
             <>

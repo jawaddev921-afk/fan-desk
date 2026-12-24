@@ -97,6 +97,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
     setBusy(false);
   }
 
+  const inBox = pending.filter((o) => o.status === "draft").at(-1); // the newest draft waits in the reply box, not as a card
   if (missing) return <div className="empty">This chat was not found for the selected account.</div>;
   if (!detail) return <Loading />;
   const { fan, messages } = detail;
@@ -188,7 +189,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
         })}
         {leaving.map((o) => <div key={o.id} className="msg out leaving" role="status">{o.text}<span className="msg-foot"><span>{AI_NAME} is about to send this</span></span></div>)}
         {writing && !leaving.length && <div className="msg out leaving" role="status"><span className="sim-typing" aria-hidden="true"><i /><i /><i /></span><span className="msg-foot"><span>{AI_NAME} is writing…</span></span></div>}
-        {pending.map((o) => (
+        {pending.filter((o) => !(canReply && canApprove && o === inBox)).map((o) => (
           <DraftCard
             key={o.id}
             item={o}
@@ -221,6 +222,17 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
           }}
           accountId={accountId ?? ""}
           onRemind={(minutes) => act(() => call("PATCH", base, { remindMinutes: minutes }))}
+          draft={canApprove ? inBox : undefined}
+          onApprove={async (id, text) => {
+            let ok = false;
+            await run(async () => {
+              await call("POST", `/api/outbox/${id}/approve`, { text });
+              ok = true;
+              await afterChange();
+            });
+            return ok;
+          }}
+          onReject={(id) => act(() => call("POST", `/api/outbox/${id}/reject`, {}))}
           onSend={async (text, extra) => {
             let sent = false;
             await run(async () => {

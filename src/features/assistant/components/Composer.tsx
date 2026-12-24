@@ -8,6 +8,8 @@ import { AI_NAME } from "@/config/ai.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { VaultPicker } from "@/features/creator/components/VaultPicker.tsx";
 import type { ItemData } from "@/features/creator/types.ts";
+import type { OutboxView } from "../types.ts";
+import { attachedTo } from "./DraftCard.tsx";
 import { renderMessage } from "@/features/library/schema.ts";
 import type { LibraryMessage } from "@/features/library/types.ts";
 import type { LibraryView } from "@/features/library/types.ts";
@@ -25,13 +27,17 @@ export type WriteHints = { tones: string[]; explicitness: string | null; length:
  * The reply box (SuperCreator's layout): a bar for what Jazz is doing in this chat, an emoji row, the box with "Write with Jazz" and Send,
  * and the tools underneath: the price, Media (picked from the creator's vault), Message Library and the chat reminder ("notify me about this chat after N minutes"). Sending takes the fan over from the AI (the server does that).
  */
-export function Composer({ accountId, onSend, status, mode, busy, canConfigure, onTakeover, onRelease, onWrite, onRemind, accountBase, chatBase, fanName, canJazz = true, canNotes = true, canLibrary = true, canRelease = true }: {
+export function Composer({ accountId, onSend, status, mode, busy, canConfigure, draft, onApprove, onReject, onTakeover, onRelease, onWrite, onRemind, accountBase, chatBase, fanName, canJazz = true, canNotes = true, canLibrary = true, canRelease = true }: {
   accountId: string;
   onSend(text: string, extra: SendExtra): Promise<boolean>;
   status: string;
   mode: "assistant" | "human";
   busy: boolean;
   canConfigure: boolean;
+  /** Jazz's draft for this chat: it is put in the box, where it is edited and approved. What someone is already typing is never overwritten. */
+  draft?: OutboxView;
+  onApprove(id: string, text: string): Promise<boolean>;
+  onReject(id: string): Promise<void>;
   onTakeover(): void;
   onRelease(): void;
   onWrite(hints: WriteHints): Promise<string | null>;
@@ -52,7 +58,8 @@ export function Composer({ accountId, onSend, status, mode, busy, canConfigure, 
   const [writing, setWriting] = useState(false);
   const [more, setMore] = useState(false);
   const [others, setOthers] = useState<string[]>([]); // other people writing to this fan right now
-  const typing = text.trim().length > 0;
+  const [using, setUsing] = useState<OutboxView | null>(null); // the draft that is in the box now
+  const typing = text.trim().length > 0 && text !== using?.text; // a draft nobody touched is not somebody writing
   useEffect(() => {
     if (!typing || !chatBase) { setOthers([]); return; }
     let live = true;
@@ -69,6 +76,13 @@ export function Composer({ accountId, onSend, status, mode, busy, canConfigure, 
   const [price, setPrice] = useState("");
   const [media, setMedia] = useState<ItemData["product"]["media"]>([]);
   const [picking, setPicking] = useState(false);
+  const [rejected, setRejected] = useState(""); // its bar goes at the click, not when the server has answered
+  const take = (d: OutboxView | null) => { setText(d?.text ?? ""); setUsing(d); };
+  useEffect(() => {
+    if (using?.id === draft?.id) return;
+    if (!media.length && (!text.trim() || text === using?.text)) take(draft ?? null);
+    else setUsing(null); // their own words stay; the bar above offers the draft
+  }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [reminding, setReminding] = useState(false);
   const remindBox = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -129,8 +143,19 @@ export function Composer({ accountId, onSend, status, mode, busy, canConfigure, 
         </div>
       )}
       {others.length > 0 && <div className="note" role="status">{others.join(", ")} {others.length === 1 ? "is" : "are"} writing to this fan too. Check the chat before you send.</div>}
-      <div className="composer">
-        <textarea ref={box} aria-label="Reply" placeholder="Type a message..." value={text} onChange={(e) => setText(e.target.value)} />
+      {draft && draft.id !== rejected && (
+        <div className="draft-bar" role="status">
+          <span className="draft-what">
+            <b>{draft.campaign ? "Bump draft" : `${AI_NAME}'s draft`}</b> {using ? "not sent until you approve" : draft.text}
+            {attachedTo(draft) && <span className="draft-with"><LockIcon /> {attachedTo(draft)}</span>}
+            {draft.error && <span className="warn">{draft.error}</span>}
+          </span>
+          {!using && <button type="button" className="ghost" disabled={busy || sending} title="Replaces what is in the box" onClick={() => { take(draft); setMedia([]); setPrice(""); }}>Use draft</button>}
+          <button type="button" className="ghost" disabled={busy || sending} onClick={() => { if (using) take(null); setRejected(draft.id); void onReject(draft.id).then(() => setRejected("")); }}>Reject</button>
+        </div>
+      )}
+      <div className={`composer${using ? " has-draft" : ""}`}>
+        <textarea ref={box} rows={using ? 3 : undefined} aria-label={using ? `Edit ${AI_NAME}'s draft` : "Reply"} placeholder="Type a message..." value={text} onChange={(e) => setText(e.target.value)} />
         {canJazz && (
           <button
             className="write-btn"
@@ -151,25 +176,31 @@ export function Composer({ accountId, onSend, status, mode, busy, canConfigure, 
         <button type="button" className="aa-btn" disabled aria-label="Text formatting" title="Text formatting: not built yet">Aa</button>
         <button
           className={`send-btn${text.trim() || media.length ? " ready" : ""}`}
-          disabled={sending}
+          disabled={sending || busy || (!!using && !text.trim())}
           onClick={async () => {
             const t = text.trim();
+            if (using) {
+              setSending(true);
+              if (await onApprove(using.id, t)) take(null);
+              setSending(false);
+              return;
+            }
             if (!t && !media.length) return;
             setSending(true);
             if (await onSend(t, { media: media.map((m) => m.id), price: Number(price) || 0 })) { setText(""); setMedia([]); setPrice(""); }
             setSending(false);
           }}
         >
-          Send
+          {using ? "Approve & send" : "Send"}
         </button>
       </div>
       <div className="compose-tools">
-        <label className="price-box" title="Pay-per-view price in dollars (needs media)"><span>$</span><input inputMode="decimal" placeholder="0" aria-label="Price" value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, "").slice(0, 6))} /><LockIcon /></label>
+        <label className="price-box" title="Pay-per-view price in dollars (needs media)"><span>$</span><input inputMode="decimal" placeholder="0" aria-label="Price" disabled={!!using} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, "").slice(0, 6))} /><LockIcon /></label>
         <span className={`media-btn${media.length ? " on" : ""}`}>
-          <button type="button" onClick={() => setPicking(true)}><ImageIcon /> Media{media.length ? ` (${media.length})` : ""}</button>
+          <button type="button" disabled={!!using} title={using ? "The draft goes out with its own media: reject it to choose others" : undefined} onClick={() => setPicking(true)}><ImageIcon /> Media{media.length ? ` (${media.length})` : ""}</button>
           {media.length > 0 && <button type="button" className="icon-only" aria-label="Remove the media" onClick={() => setMedia([])}><CloseIcon /></button>}
         </span>
-        {canLibrary && <button type="button" onClick={openLibrary}><FolderIcon /> Message Library</button>}
+        {canLibrary && <button type="button" disabled={!!using} onClick={openLibrary}><FolderIcon /> Message Library</button>}
         {canNotes && (
         <span className="remind-wrap" ref={remindBox}>
           <button type="button" className="icon-only" aria-label="Set chat reminder" title="Set chat reminder" aria-expanded={reminding} onClick={() => { setReminding((v) => !v); setLib("closed"); }}><HourglassIcon /></button>
