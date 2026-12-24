@@ -1,7 +1,7 @@
 "use client";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
-import { ChatIcon, CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
+import { ChatIcon, CheckIcon, FilterIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
 import { usePathname } from "next/navigation";
 import { AI_NAME } from "@/config/ai.ts";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
@@ -12,7 +12,7 @@ import { FanListItem } from "@/features/inbox/components/FanListItem.tsx";
 import { NotificationsBell } from "@/features/inbox/components/NotificationsBell.tsx";
 import { previewOf } from "@/features/inbox/schema.ts";
 import { useSync, useSyncState } from "@/features/inbox/components/useSync.tsx";
-import type { FanRow } from "@/features/inbox/types.ts";
+import type { FanRow, InboxTab } from "@/features/inbox/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
@@ -21,7 +21,15 @@ import { InboxContext } from "./inbox-context.tsx";
 import { Conversation } from "./[fanId]/Conversation.tsx";
 import type { FanDetail } from "@/app/api/_lib/views.ts";
 
-const TIERS = [["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]] as const;
+const TABS = [
+  ["all", "All", "Every chat"],
+  ["reply", "Needs reply", "His last message has no answer yet"],
+  ["escalated", "Escalated", "Chats with a person, until someone hands them back"],
+  ["hot", "Hot", "Spent $200 or more and wrote in the last 24 hours"],
+  ["cooling", "Cooling", "7 days without a message, mass messages aside"],
+] as const;
+type Tab = (typeof TABS)[number][0] | "review";
+const count = (n: number) => (n > 999 ? "999+" : n);
 const SORTS = [["recent", "Newest First"], ["oldest", "Oldest First"], ["spend", "Top Spenders"], ["least", "Least Spent"], ["newest_fans", "Newest Fans"], ["oldest_fans", "Oldest Fans"]] as const;
 type Sort = (typeof SORTS)[number][0];
 const SUPER_FAN_SPEND = 200; // "Super Fans" here = fans who spent $200 or more
@@ -61,33 +69,32 @@ export default function InboxLayout() {
   const [chats] = useState(() => new Map<string, FanDetail>());
   const minute = Math.floor(Date.now() / 60_000);
   const { sync, busy } = useSync();
-  const [tier, setTier] = useState("");
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [assignedFilter, setAssignedFilter] = useState<"" | "unassigned" | "me" | "any" | "user">("");
   const [assignedTo, setAssignedTo] = useState("");
   const [panel, setPanel] = useState<null | "filters" | "sort" | "bell">(null); // one panel open at a time
   const showFilters = panel === "filters";
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"all" | "unread" | "review" | "super" | "unassigned" | "overdue">("all");
+  const [tab, setTab] = useState<Tab>("all");
   const review = tab === "review"; // asked from the server: a draft may be for a fan far below the 500 chats of the list
   const [sort, setSort] = useState<Sort>("recent");
   const [unreadFirst, setUnreadFirst] = useState(false);
   const showSort = panel === "sort";
-  const [tiersOpen, setTiersOpen] = useState(false);
   const active = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) || assignedFilter !== "" || assignedTo !== "";
-  const [fans, setFans] = useState<FanRow[] | null>(null);
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const accountId = account?.accountId;
+  const [lists, setLists] = useState<Record<string, FanRow[]>>({}); // per account and tab: a tab seen before shows at once and is refreshed behind it
+  const fans = lists[`${accountId}/${tab}`] ?? null;
+  const [counts, setCounts] = useState<Record<InboxTab, number> | null>(null);
   const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
   const [assignees, setAssignees] = useState<{ id: number; name: string }[]>([]);
   const [groups, setGroups] = useState<{ id: number; name: string; member_ids: number[] }[]>([]);
-  const [mineOnly, setMineOnly] = useState(false);
 
   useEffect(() => {
     if (!me) return;
     // Chatters (no assign permission) default to seeing only their assigned chats.
-    if (me.role !== "owner" && !can(me, "team.assign_creators")) setMineOnly(true);
+    if (me.role !== "owner" && !can(me, "team.assign_creators")) setAssignedFilter("me");
   }, [me]);
 
   useEffect(() => {
@@ -106,12 +113,14 @@ export default function InboxLayout() {
     if (!accountId) return;
     let live = true;
     const load = () => {
-      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }), ...(review && { review: "1" }) });
-      if (mineOnly) p.set("assigned", "me");
-      else if (assignedFilter === "user" && assignedTo) p.set("assignedTo", assignedTo);
+      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }), ...(review ? { review: "1" } : tab !== "all" && { tab }) });
+      if (assignedFilter === "user" && assignedTo) p.set("assignedTo", assignedTo);
       else if (assignedFilter) p.set("assigned", assignedFilter);
       void call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans?${p}`)
-        .then((f) => live && setFans(f))
+        .then((f) => live && setLists((all) => ({ ...all, [`${accountId}/${tab}`]: f })))
+        .catch(() => {});
+      void call<Record<InboxTab, number>>("GET", `/api/accounts/${enc(accountId)}/fans/tabs?${p}`)
+        .then((c) => live && setCounts(c))
         .catch(() => {});
     };
     const first = setTimeout(() => void load(), search.trim() ? 250 : 0); // typing waits a moment before it asks
@@ -123,7 +132,7 @@ export default function InboxLayout() {
       clearTimeout(first);
       clearInterval(t);
     };
-  }, [accountId, tier, filters, sort, unreadFirst, review, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
+  }, [accountId, filters, sort, unreadFirst, tab, review, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
 
   // A click anywhere outside the open panel (or Esc) closes it.
   useEffect(() => {
@@ -148,9 +157,8 @@ export default function InboxLayout() {
   // A key without an account (or a first run): show the checklist with the button for the next step instead of a dead end.
   if (!account) return <div className="page"><FlashNote /><SetupCard /></div>;
 
-  const unread = (fans ?? []).filter((f) => f.unread).length;
   const shown = (fans ?? [])
-    .filter((f) => (tab === "unread" ? f.unread : review ? f.pending > 0 : tab === "super" ? f.total_spend >= SUPER_FAN_SPEND : tab === "unassigned" ? !f.assigned_user_id : tab === "overdue" ? (f.unread && !!f.last_message_at && f.last_message_at < Date.now() - 30 * 60 * 1000) : true))
+    .filter((f) => !review || f.pending > 0)
     .filter((f) => !(filters.hideRead || filters.hideAnswered) || f.unread) // we only know whether his last message is unanswered: that is both "read" and "answered" here
     .filter((f) => !search.trim() || `${f.name ?? ""} ${f.username ?? ""} ${f.nickname ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
   return (
@@ -158,7 +166,7 @@ export default function InboxLayout() {
       <div className={`inbox${segment ? " has-fan" : ""}`}>
         <aside>
           <div className="toolbar">
-            <div className="row"><Link href="/communications/super-mass" className="super-mass grow"><SendIcon /> New Super Mass</Link><NotificationsBell open={panel === "bell"} onToggle={() => setPanel(panel === "bell" ? null : "bell")} onClose={() => setPanel(null)} accountId={account.accountId} accountName={account.displayName ?? account.accountId} superFanIds={new Set((fans ?? []).filter((f) => f.total_spend >= SUPER_FAN_SPEND).map((f) => f.fan_id))} /></div>
+            <div className="row"><Link href="/communications/super-mass" className="super-mass grow"><SendIcon /> New Super Mass</Link><NotificationsBell open={panel === "bell"} onToggle={() => setPanel(panel === "bell" ? null : "bell")} onClose={() => setPanel(null)} accountId={account.accountId} accountName={account.displayName ?? account.accountId} superFanIds={new Set((lists[`${accountId}/all`] ?? fans ?? []).filter((f) => f.total_spend >= SUPER_FAN_SPEND).map((f) => f.fan_id))} /></div>
             <div className="search-row">
               <label className="isearch"><SearchIcon /><input type="search" aria-label="Search fans" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
               <span className="pop-wrap">
@@ -210,15 +218,8 @@ export default function InboxLayout() {
               </span>
             </div>
             <div className="list-tabs" role="group" aria-label="Chats">
-              <button className={`lpill${tab === "all" ? " on" : ""}`} aria-pressed={tab === "all"} onClick={() => setTab("all")}>All</button>
-              <button className={`lpill${tab === "unread" ? " on" : ""}`} aria-pressed={tab === "unread"} title="Chats where his last message has no answer yet" onClick={() => setTab("unread")}>Unread{unread > 0 && <span className="lpill-n">{unread}</span>}</button>
+              {TABS.map(([key, label, title]) => <button key={key} className={`lpill${tab === key ? " on" : ""}`} aria-pressed={tab === key} title={title} onClick={() => setTab(key)}>{label}{key !== "all" && !!counts?.[key] && <span className="lpill-n">{count(counts[key])}</span>}</button>)}
               {(review || account.counts.pending > 0) && <button className={`lpill${review ? " on" : ""}`} aria-pressed={review} title="Drafts to approve, and sends that went wrong" onClick={() => setTab("review")}>To review{account.counts.pending > 0 && <span className="lpill-n">{account.counts.pending}</span>}</button>}
-              <button className={`lpill${tab === "unassigned" ? " on" : ""}`} aria-pressed={tab === "unassigned"} title="Chats with no chatter assigned" onClick={() => setTab("unassigned")}>Unassigned</button>
-              <button className={`lpill${tab === "overdue" ? " on" : ""}`} aria-pressed={tab === "overdue"} title="Unread chats waiting more than 30 minutes" onClick={() => setTab("overdue")}>Overdue</button>
-              <button className={`lpill${tab === "super" ? " on" : ""}`} aria-pressed={tab === "super"} title={`Fans who spent $${SUPER_FAN_SPEND} or more`} onClick={() => setTab("super")}>Super Fans</button>
-              <button className={`lpill${mineOnly ? " on" : ""}`} aria-pressed={mineOnly} title="Show only chats assigned to me" onClick={() => { setMineOnly((v) => !v); if (!mineOnly) { setAssignedFilter(""); setAssignedTo(""); } }}>My chats</button>
-              <button className={`lpill plus${tier ? " on" : ""}`} aria-label="More: by temperature" aria-expanded={tiersOpen} title="By temperature (hot, warm, cold)" onClick={() => setTiersOpen((v) => !v)}><PlusIcon /></button>
-              {tiersOpen && TIERS.map(([value, label]) => <button key={value} className={`lpill${tier === value ? " on" : ""}`} aria-pressed={tier === value} onClick={() => setTier(tier === value ? "" : value)}>{label}</button>)}
             </div>
           </div>
           <ImportStatus />
@@ -232,10 +233,10 @@ export default function InboxLayout() {
               shown.map((f) => (
                 <ChatRow key={f.fan_id} f={f} selected={segment === f.fan_id} aiEnabled={account.aiEnabled} minute={minute} />
               ))
-            ) : fans.length ? (
+            ) : fans.length || tab !== "all" ? (
               <div className="empty muted">No chats match.</div>
-            ) : mineOnly ? (
-              <div className="empty muted">No chats are assigned to you. Turn off "My chats" to look at the rest.</div>
+            ) : assignedFilter === "me" ? (
+              <div className="empty muted">No chats are assigned to you.</div>
             ) : (
               <div className="empty">
                 <b>No chats loaded yet.</b>

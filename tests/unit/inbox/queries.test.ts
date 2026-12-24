@@ -296,3 +296,31 @@ test("who is writing to a chat: the others in the last 12 seconds, never yoursel
   await q.deleteOldPresence(now + 30_000);
   assert.equal((await db.one<{ n: number }>("SELECT COUNT(*)::int AS n FROM chat_presence"))!.n, 0);
 });
+
+test("the inbox tabs: needs reply, escalated, hot and cooling; mass messages do not keep a chat warm, and the counts follow the filters", async () => {
+  const T = "acct_tabs";
+  const hour = 60 * 60 * 1000;
+  const now = Date.now();
+  let n = 0;
+  const say = (fan: string, dir: "in" | "out", text: string, hoursAgo: number, source = dir === "in" ? "fan" : "human") => q.addMessage(T, fan, dir, source, text, { ofId: `t${n++}`, createdAt: now - hoursAgo * hour });
+  for (const [id, spend] of [["hot", 200], ["cheap", 199], ["quiet", 500], ["edge", 0], ["answered", 0], ["bumped", 0], ["new", 0]] as const) await q.upsertFan(T, id, { totalSpend: spend });
+  await say("hot", "in", "hi", 1);
+  await say("cheap", "in", "hi", 1);
+  await say("quiet", "in", "bye", 169); // 7 days and an hour
+  await say("edge", "in", "bye", 167); // an hour short of 7 days
+  await say("answered", "in", "hey", 300); await say("answered", "out", "miss you", 2); // a reply of ours keeps it warm
+  await say("bumped", "in", "hey", 300); await say("bumped", "out", "you around?", 2, "assistant");
+  await say("new", "out", "mass text", 3); // his chat began with it
+  for (const id of ["quiet", "hot"]) await say(id, "out", "mass text", 3); // the same text to 3 fans
+  await say("hot", "in", "still here", 0);
+  await q.setFanMode(T, "quiet", "human", "test");
+  const ids = async (tab: (typeof q.INBOX_TABS)[number]) => (await q.listFans(T, { tab })).map((f) => f.fan_id).sort();
+  assert.deepEqual(await ids("hot"), ["hot"]);
+  assert.deepEqual(await ids("cooling"), ["quiet"]);
+  assert.deepEqual(await ids("escalated"), ["quiet"]); // both labels at once, as in SuperCreator
+  assert.deepEqual(await ids("reply"), ["cheap", "edge", "hot"]);
+  assert.deepEqual(await q.tabCounts(T), { reply: 3, escalated: 1, hot: 1, cooling: 1 });
+  assert.deepEqual(await q.tabCounts(T, { max: 100 }), { reply: 1, escalated: 0, hot: 0, cooling: 0 });
+  assert.equal(await q.isCooling(T, "quiet"), true);
+  assert.equal(await q.isCooling(T, "answered"), false);
+});

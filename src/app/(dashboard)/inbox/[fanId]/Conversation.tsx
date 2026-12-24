@@ -135,6 +135,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
           <div className="who-sub">
             {Number(fan.total_spend) > 0 && <b className="spend">{money(fan.total_spend)} spent</b>}
             {fan.mode === "human" && <span className="tag human">with a person</span>}
+            {detail.cooling && <span className="tag ai" title="7 days without a message, mass messages aside">Cooling</span>}
             {fan.assigned_name && <span className="who-holder" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}><UsersIcon /> <span>{fan.assigned_name}</span></span>}
             {fan.remind_at != null && (
               <span className={`tag ${fan.remind_at <= Date.now() ? "need" : "ai"}`}>

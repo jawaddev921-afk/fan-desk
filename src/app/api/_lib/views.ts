@@ -6,17 +6,17 @@ import { IMPORT_DAILY_CALLS, parseSettings } from "@/features/accounts/schema.ts
 import { aiKeyInfo, assertOwnChat, ownChatsOnly, requireAccountAccess, webhookUrl } from "@/features/accounts/service.ts";
 import { outboxOfFan, pendingByFan, pendingCount } from "@/features/assistant/queries.ts";
 import { jazzIsWriting } from "@/features/assistant/service.ts";
-import { FAN_SORTS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, isCreatorChat, listFans, recentMessages, spendTopPercent } from "@/features/inbox/queries.ts";
+import { FAN_SORTS, INBOX_TABS, factsOf, fanCounts, flowRunsOf, paymentsOfFan, getFan, isCooling, isCreatorChat, listFans, recentMessages, spendTopPercent, tabCounts } from "@/features/inbox/queries.ts";
 import { userNames } from "@/features/auth/queries.ts";
 import { requireFanId } from "@/features/inbox/service.ts";
 import { itemsOf } from "@/features/creator/service.ts";
 import { config } from "@/lib/config.ts";
-import { must, type Handler, type SessionUser } from "@/lib/http.ts";
+import { must, type Ctx, type Handler, type SessionUser } from "@/lib/http.ts";
 import type { OutboxView } from "@/features/assistant/types.ts";
-import type { FactView, FanRow, FanView, FlowInfo, FlowRunView, MessageView, PaymentView } from "@/features/inbox/types.ts";
+import type { FactView, FanFilter, FanRow, FanView, FlowInfo, FlowRunView, InboxTab, MessageView, PaymentView } from "@/features/inbox/types.ts";
 
 /** A fan's chat with the AI drafts waiting for approval: the one API answer that mixes two features. */
-export type FanDetail = { fan: FanView; messages: MessageView[]; outbox: OutboxView[]; /** Jazz is writing a reply in this chat now. */ jazzWriting: boolean; topPercent: number | null; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; payments: PaymentView[]; assignees: { id: number; name: string }[] };
+export type FanDetail = { fan: FanView; /** 7 days without a message: the chat is in the Cooling tab. */ cooling: boolean; messages: MessageView[]; outbox: OutboxView[]; /** Jazz is writing a reply in this chat now. */ jazzWriting: boolean; topPercent: number | null; facts: FactView[]; flows: FlowRunView[]; flowList: FlowInfo[]; payments: PaymentView[]; assignees: { id: number; name: string }[] };
 
 // Read models: screens that mix data from several features. Features own their writes; this layer only reads.
 
@@ -75,16 +75,26 @@ export async function meView(user: SessionUser): Promise<MeView> {
 
 export const meHandler: Handler = ({ user }) => meView(user);
 
-export const fansHandler: Handler = async (ctx): Promise<FanRow[]> => {
-  const account = await requireAccountAccess(ctx);
-  const pending = await pendingByFan(account.account_id);
+/** The list's filters from the address. Someone who may open only their own chats gets only those, whatever they ask for. */
+async function fanFilter(ctx: Ctx): Promise<FanFilter> {
   const q = ctx.url.searchParams;
   const num = (k: string) => (q.get(k) !== null && q.get(k) !== "" && Number.isFinite(Number(q.get(k))) && Number(q.get(k)) >= 0 ? Number(q.get(k)) : undefined);
-  const assigned = q.get("assigned") === "unassigned" || q.get("assigned") === "me" || q.get("assigned") === "any" ? q.get("assigned") as "unassigned" | "me" | "any" : undefined;
-  const assignedToRaw = q.get("assignedTo");
-  const assignedTo = assignedToRaw && Number.isFinite(Number(assignedToRaw)) ? Number(assignedToRaw) : undefined;
   const restricted = (await ownChatsOnly(ctx.user.id)) !== null;
-  return (await listFans(account.account_id, { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", sort: FAN_SORTS.find((k) => k === q.get("sort")), unreadFirst: q.get("unreadFirst") === "1", only: q.get("review") === "1" ? [...pending.keys()] : undefined, assigned: restricted ? "me" : assigned, assignedTo: (restricted || assigned === "me") ? ctx.user.id : assignedTo })).map((f) => ({ ...f, pending: pending.get(f.fan_id) ?? 0 }));
+  const assigned = restricted ? "me" : (["unassigned", "me", "any"] as const).find((k) => k === q.get("assigned"));
+  return { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", assigned, assignedTo: assigned === "me" ? ctx.user.id : num("assignedTo") };
+}
+
+export const fansHandler: Handler = async (ctx): Promise<FanRow[]> => {
+  const account = await requireAccountAccess(ctx);
+  const [pending, filter] = await Promise.all([pendingByFan(account.account_id), fanFilter(ctx)]);
+  const q = ctx.url.searchParams;
+  return (await listFans(account.account_id, { ...filter, tab: INBOX_TABS.find((k) => k === q.get("tab")), sort: FAN_SORTS.find((k) => k === q.get("sort")), unreadFirst: q.get("unreadFirst") === "1", only: q.get("review") === "1" ? [...pending.keys()] : undefined })).map((f) => ({ ...f, pending: pending.get(f.fan_id) ?? 0 }));
+};
+
+/** The numbers on the inbox tabs. */
+export const fanTabsHandler: Handler = async (ctx): Promise<Record<InboxTab, number>> => {
+  const account = await requireAccountAccess(ctx);
+  return tabCounts(account.account_id, await fanFilter(ctx));
 };
 
 export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
@@ -92,9 +102,9 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
   await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   const id = account.account_id;
-  const [outbox, fromCreator, stored, members, jazzWriting, topPercent, facts, flowItems, flows, payments] = await Promise.all([
+  const [outbox, fromCreator, stored, members, jazzWriting, topPercent, facts, flowItems, flows, payments, cooling] = await Promise.all([
     outboxOfFan(id, fan.fan_id), isCreatorChat(id, fan.fan_id), recentMessages(id, fan.fan_id, 200), membersOf(account.user_id), jazzIsWriting(account, fan),
-    spendTopPercent(id, fan.total_spend), factsOf(id, fan.fan_id), itemsOf(id, "flow"), flowRunsOf(id, fan.fan_id), paymentsOfFan(id, fan.fan_id),
+    spendTopPercent(id, fan.total_spend), factsOf(id, fan.fan_id), itemsOf(id, "flow"), flowRunsOf(id, fan.fan_id), paymentsOfFan(id, fan.fan_id), isCooling(id, fan.fan_id),
   ]);
   const approver = new Map(outbox.filter((o) => o.of_message_id && o.approved_by).map((o) => [o.of_message_id!, o.approved_by!]));
   const names = await userNames([...new Set(approver.values())]);
@@ -105,5 +115,5 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const assignees = members
     .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email }));
-  return { fan, messages, outbox, jazzWriting, topPercent, facts, flowList: flowItems.map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows, payments, assignees };
+  return { fan, cooling, messages, outbox, jazzWriting, topPercent, facts, flowList: flowItems.map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows, payments, assignees };
 };

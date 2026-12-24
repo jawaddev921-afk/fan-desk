@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "../../lib/db.ts";
 import { bus } from "../../lib/events.ts";
-import type { FactView, FanFilter, FanView, FlowRunView, PaymentView } from "./types.ts";
+import type { FactView, FanFilter, InboxTab, FanView, FlowRunView, PaymentView } from "./types.ts";
 
 /** What we keep for a media: the provider's link too. Those links stop working after a while (OnlyFans signs them), so they are refreshed when needed and never sent to the browser. */
 export type StoredMedia = { id: string; type: string; locked: boolean; price: number; url: string | null; gone?: boolean; width?: number | null; height?: number | null; duration?: number | null };
@@ -208,8 +208,38 @@ const FAN_ORDER = {
 } as const;
 export const FAN_SORTS = Object.keys(FAN_ORDER) as (keyof typeof FAN_ORDER)[];
 
-/** The fans of one account, newest chat first unless `sort` says otherwise. `unread` = his newest message has no answer yet. */
-export function listFans(accountId: string, f: FanFilter = {}): Promise<(Fan & { unread: boolean; assigned_name: string | null })[]> {
+/** SQL: the newest message of this chat is his, so it has no answer yet. */
+const LAST_IS_HIS = "COALESCE((SELECT m.direction = 'in' FROM messages m WHERE m.account_id = fans.account_id AND m.fan_id = fans.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), false)";
+const HOT_SPEND = 200;
+const HOT_MS = 24 * 60 * 60 * 1000;
+const COOLING_MS = 7 * 24 * 60 * 60 * 1000;
+export const INBOX_TABS = ["reply", "escalated", "hot", "cooling"] as const satisfies readonly InboxTab[];
+
+/**
+ * What puts a chat in a tab. Cooling, as seen in SuperCreator: 7 days without a message from either side, where a mass message (the same text to 3 or more fans) does not count.
+ * A chat that only began in those 7 days (a new fan with just the welcome text) is not cooling. Hot is our own guess of their rule.
+ */
+function tabWhere(tab: InboxTab, accountId: string): { sql: string; params: unknown[] } {
+  if (tab === "reply") return { sql: `(fans.last_message_at IS NOT NULL AND ${LAST_IS_HIS})`, params: [] }; // most chats never had a message of his: do not look those up
+  if (tab === "escalated") return { sql: "fans.mode = 'human'", params: [] };
+  if (tab === "hot") return { sql: "(fans.total_spend >= ? AND fans.last_message_at >= ?)", params: [HOT_SPEND, Date.now() - HOT_MS] };
+  const since = Date.now() - COOLING_MS;
+  return {
+    sql: `((fans.last_message_at < ? OR EXISTS (SELECT 1 FROM messages m WHERE m.account_id = fans.account_id AND m.fan_id = fans.fan_id AND m.created_at < ?))
+      AND fans.fan_id NOT IN (SELECT m.fan_id FROM messages m WHERE m.account_id = ? AND m.created_at >= ? AND NOT (m.direction = 'out' AND m.source = 'human' AND m.text IN
+        (SELECT text FROM messages WHERE account_id = ? AND created_at >= ? AND direction = 'out' AND source = 'human' AND text <> '' GROUP BY text HAVING COUNT(DISTINCT fan_id) >= 3))))`,
+    params: [since, since, accountId, since, accountId, since],
+  };
+}
+
+/** Whether this chat is in the Cooling tab. */
+export async function isCooling(accountId: string, fanId: string): Promise<boolean> {
+  const t = tabWhere("cooling", accountId);
+  return (await db.one(`SELECT 1 AS yes FROM fans WHERE account_id = ? AND fan_id = ? AND ${t.sql}`, [accountId, fanId, ...t.params])) != null;
+}
+
+/** The chats of one account that match the filters (the tab is left to the caller). */
+function fanWhere(accountId: string, f: FanFilter): { where: string[]; params: unknown[] } {
   const where = ["fans.account_id = ?", "fans.has_chat"]; // the roster (subscribers with no chat) is not the inbox
   const params: unknown[] = [accountId];
   const q = (f.q ?? "").trim().toLowerCase().slice(0, 60);
@@ -224,9 +254,27 @@ export function listFans(accountId: string, f: FanFilter = {}): Promise<(Fan & {
   if (f.assigned === "me" && f.assignedTo) { where.push("fans.assigned_user_id = ?"); params.push(f.assignedTo); }
   if (f.assigned === "any") where.push("fans.assigned_user_id IS NOT NULL");
   if (f.assignedTo && f.assigned !== "me") { where.push("fans.assigned_user_id = ?"); params.push(f.assignedTo); }
+  return { where, params };
+}
+
+/** How many chats each tab holds under the same filters: counted in the database, not from the 500 on the list. */
+export async function tabCounts(accountId: string, f: FanFilter = {}): Promise<Record<InboxTab, number>> {
+  const { where, params } = fanWhere(accountId, f);
+  const tabs = INBOX_TABS.map((t) => tabWhere(t, accountId));
+  const row = await db.one<Record<InboxTab, number>>(
+    `SELECT ${INBOX_TABS.map((t, i) => `COUNT(*) FILTER (WHERE ${tabs[i]!.sql}) AS ${t}`).join(", ")} FROM fans WHERE ${where.join(" AND ")}`,
+    [...tabs.flatMap((t) => t.params), ...params],
+  );
+  return row!;
+}
+
+/** The fans of one account, newest chat first unless `sort` says otherwise. `unread` = his newest message has no answer yet. */
+export function listFans(accountId: string, f: FanFilter = {}): Promise<(Fan & { unread: boolean; assigned_name: string | null })[]> {
+  const { where, params } = fanWhere(accountId, f);
+  if (f.tab) { const t = tabWhere(f.tab, accountId); where.push(t.sql); params.push(...t.params); }
   return db.all<Fan & { unread: boolean; assigned_name: string | null }>(
     `SELECT fans.*, u.name AS assigned_name,
-            COALESCE((SELECT m.direction = 'in' FROM messages m WHERE m.account_id = fans.account_id AND m.fan_id = fans.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), false) AS unread,
+            ${LAST_IS_HIS} AS unread,
             (SELECT left(m.text, 160) FROM messages m WHERE m.account_id = fans.account_id AND m.fan_id = fans.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text
      FROM fans LEFT JOIN users u ON u.id = fans.assigned_user_id WHERE ${where.join(" AND ")} ORDER BY ${f.unreadFirst ? "unread DESC, " : ""}${FAN_ORDER[f.sort ?? "recent"]} LIMIT 500`,
     params,

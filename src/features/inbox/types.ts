@@ -52,8 +52,11 @@ export type PaymentView = { id: string; type: string; amount: number; status: st
 export type FlowInfo = { id: number; title: string; status: "draft" | "active" | "stopped"; trigger: string };
 export type FlowRunView = { id: number; flow_name: string; status: "running" | "done" | "stopped"; step: string | null; started_at: number; finished_at: number | null };
 
+/** The tabs over the chat list that the server filters and counts (what each one means: `tabWhere` in queries.ts). */
+export type InboxTab = "reply" | "escalated" | "hot" | "cooling";
+
 /** The inbox filters (SuperCreator's Filters panel): spend range, subscribed within N days, and hiding the chats Jazz is handling. */
-export type FanFilter = { q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number; /** only these fans */ only?: string[] };
+export type FanFilter = { tab?: InboxTab; q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number; /** only these fans */ only?: string[] };
 /** A fan in a list, with how many AI drafts wait for a person. */
 export type FanRow = FanView & { pending: number; /** His newest message is not answered yet (the last one in the chat is from him). */ unread: boolean };
 
