@@ -510,15 +510,24 @@ async function withDownloadSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const VIDEO_PART = 2 * 1024 * 1024;
+/** The part of a video a browser asks for, 2 MB at most: it asks for "all of it" just to draw the first picture, and every byte passes through our server. It asks again while someone plays it. */
+function videoPart(range: string | null | undefined): string | undefined {
+  const m = /^bytes=(\d{1,12})-(\d{0,12})$/.exec(range ?? "");
+  if (!m) return undefined;
+  const from = Number(m[1]);
+  return `bytes=${from}-${Math.min(m[2] ? Number(m[2]) : Infinity, from + VIDEO_PART - 1)}`;
+}
+
 /**
  * The file of one media of one message, ready to stream, or null. If the provider says the link is no longer valid, the
  * conversation is read again for fresh links and the download is tried once more.
  */
-export function fetchMedia(account: Account, messageId: number, mediaId: string): Promise<Response | null> {
-  return withDownloadSlot(() => downloadMedia(account, messageId, mediaId)).catch(() => null); // a network error is "not available" (the page retries), never a crash
+export function fetchMedia(account: Account, messageId: number, mediaId: string, range?: string | null): Promise<Response | null> {
+  return withDownloadSlot(() => downloadMedia(account, messageId, mediaId, videoPart(range))).catch(() => null); // a network error is "not available" (the page retries), never a crash
 }
 
-async function downloadMedia(account: Account, messageId: number, mediaId: string): Promise<Response | null> {
+async function downloadMedia(account: Account, messageId: number, mediaId: string, range?: string): Promise<Response | null> {
   const api = await apiFor(account.user_id);
   const find = async () => {
     const msg = await getStoredMedia(account.account_id, messageId);
@@ -528,7 +537,8 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
   if (!msg || !item?.url || item.locked || item.gone) return null; // not ours, unknown, paid and locked, or removed by the sender
   const foreign = msg.direction === "in" && (await isCreatorChat(account.account_id, msg.fan_id)); // another creator's content: only ever as a blurred picture
   if (foreign && item.type !== "photo") return null;
-  let res = await api.download(item.url);
+  if (foreign) range = undefined; // the blur needs the whole picture
+  let res = await api.download(item.url, range);
   if (res && (res.status === 410 || res.status === 403 || res.status === 404)) {
     await res.arrayBuffer().catch(() => {});
     if (msg.of_id && Date.now() - (giveUps().get(`${account.account_id}:${msg.of_id}`) ?? 0) < GIVE_UP_FIND_MS) return null; // searched recently and not found
@@ -536,7 +546,7 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
     const done = await Promise.race([search.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), WAIT_FOR_FIND_MS))]);
     if (!done) return null; // a long search is still running in the background: "not available yet", the page asks again
     item = (await find()).item;
-    res = item?.url && !item.gone ? await api.download(item.url) : null;
+    res = item?.url && !item.gone ? await api.download(item.url, range) : null;
   }
   if (!res || !res.ok) return null;
   return foreign ? blurred(res) : res;

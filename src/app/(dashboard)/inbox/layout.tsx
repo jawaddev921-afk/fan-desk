@@ -148,11 +148,12 @@ export default function InboxLayout() {
 
   // While the first import or the fan roster runs in the background, keep its progress fresh (the chat list reloads itself every few seconds).
   const importing = account?.sync.status === "running" || account?.roster.status === "running";
+  const paused = account?.importGuard.pausedUntil != null; // nothing moves: look only now and then
   useEffect(() => {
     if (!importing) return;
-    const t = setInterval(() => { if (!document.hidden) void refreshMe().catch(() => {}); }, 4000);
+    const t = setInterval(() => { if (!document.hidden) void refreshMe().catch(() => {}); }, paused ? 60_000 : 4000);
     return () => clearInterval(t);
-  }, [importing, refreshMe]);
+  }, [importing, paused, refreshMe]);
 
   // A key without an account (or a first run): show the checklist with the button for the next step instead of a dead end.
   if (!account) return <div className="page"><FlashNote /><SetupCard /></div>;

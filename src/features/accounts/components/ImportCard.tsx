@@ -39,11 +39,12 @@ function Row({ title, state, done, total, note }: { title: string; state: string
 export function ImportCard() {
   const { me, account, call, refreshMe } = useSession();
   const running = account ? account.sync.status === "running" || account.roster.status === "running" || account.payments.status === "running" || account.counts.spendRead < account.counts.fans : false;
+  const waiting = account?.importGuard.pausedUntil != null; // nothing moves: look only now and then
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => { if (!document.hidden) void refreshMe().catch(() => {}); }, 4000);
+    const t = setInterval(() => { if (!document.hidden) void refreshMe().catch(() => {}); }, waiting ? 60_000 : 4000);
     return () => clearInterval(t);
-  }, [running, refreshMe]);
+  }, [running, waiting, refreshMe]);
   const rosterEta = useEta(account?.roster.count ?? 0, account?.roster.total ?? null, account?.roster.status === "running");
   const spendEta = useEta(account?.counts.spendRead ?? 0, account?.counts.fans ?? null, !!account && account.counts.spendRead < account.counts.fans && account.sync.status !== "running");
   if (!account) return null;

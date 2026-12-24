@@ -133,7 +133,7 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
      * A media file the API listed for a message. Its link is on the API's own host and needs the key, so only that host is allowed:
      * this never fetches an address chosen by a user. Returns the raw response (to stream on) or null.
      */
-    async download(url: string): Promise<Response | null> {
+    async download(url: string, range?: string): Promise<Response | null> {
       const base = new URL(config.ofmapiBaseUrl);
       let target: URL;
       try {
@@ -144,7 +144,7 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
       if (target.origin !== base.origin) return null;
       for (let attempt = 0; ; attempt++) {
         try {
-          return await fetch(target, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(60_000) });
+          return await fetch(target, { headers: { Authorization: `Bearer ${key}`, ...(range && { Range: range }) }, signal: AbortSignal.timeout(60_000) });
         } catch (err) {
           if (attempt >= 1) throw err; // a connect timeout or a dropped connection happens now and then: try once more before giving up
           await new Promise((resolve) => setTimeout(resolve, 700));

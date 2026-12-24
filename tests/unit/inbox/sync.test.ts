@@ -157,6 +157,19 @@ test("another creator's photo leaves the server only as a blur, his video and a 
   await db.run("DELETE FROM messages WHERE account_id = ? AND fan_id = '1000' AND text = 'look'", [ACCT]);
 });
 
+test("a video goes out in parts of 2 MB at most, also when the browser asks for all of it; without a range it is the whole file", async () => {
+  const account = (await accounts.getAccount(ACCT))!;
+  const media = [{ id: "clip", type: "video", locked: false, price: 0, url: `${process.env.OFMAPI_BASE_URL}/clip` }];
+  const id = (await db.one<{ id: number }>("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, media) VALUES (?, '1000', 'out', 'human', 'clip', 1, ?::jsonb) RETURNING id", [ACCT, JSON.stringify(media)]))!.id;
+  const MB = 1024 * 1024;
+  const get = async (range?: string) => { const r = (await inbox.fetchMedia(account, id, "clip", range))!; return [r.status, r.headers.get("content-range"), (await r.arrayBuffer()).byteLength]; };
+  assert.deepEqual(await get("bytes=0-"), [206, `bytes 0-${2 * MB - 1}/${5 * MB}`, 2 * MB]);
+  assert.deepEqual(await get("bytes=100-199"), [206, `bytes 100-199/${5 * MB}`, 100]);
+  assert.deepEqual(await get(`bytes=${4 * MB}-`), [206, `bytes ${4 * MB}-${5 * MB - 1}/${5 * MB}`, MB]);
+  assert.deepEqual(await get(), [200, null, 5 * MB]);
+  await db.run("DELETE FROM messages WHERE id = ?", [id]);
+});
+
 test("locked media, unknown media and another account's message give nothing", async () => {
   const account = (await accounts.getAccount(ACCT))!;
   const msg = await mediaOf(1000 * 10 + 1);

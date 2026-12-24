@@ -5,7 +5,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 /** `ageDays` per conversation, newest first. Every conversation has two messages: the latest (that age) and one an hour before. */
 export async function startFakeOfmapi(ageDays: number[], pageSize = 3, first?: (req: http.IncomingMessage, url: URL, json: (status: number, body: unknown) => void) => boolean) {
-  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, vaultCalls: [] as string[], ledgerNotCreator: false, conversationLog: [] as number[] };
+  const stats = { inbox: 0, conversation: 0, failInboxOnce: false, rateLimitConversation: false, downloads: 0, inFlight: 0, maxInFlight: 0, dropNextDownloads: 0, downloadDelayMs: 0, messagePageSize: 100, memberCalls: 0, rosterCalls: 0, rosterSize: 120, spendCalls: 0, spendMaxIds: 0, ledgerCalls: 0, ledger: [] as { id: string; type: string; amount: number; userId: number; at: number; status?: string }[], failVsvgOnce: false, clip: Buffer.alloc(5 * 1024 * 1024) as Buffer, vaultCalls: [] as string[], ledgerNotCreator: false, conversationLog: [] as number[] };
   const spend = new Map<number, number>(); // what the provider says each fan spent
   const subscribed = new Map<number, string>(); // when each fan subscribed (ISO)
   const hidden = new Set<number>(); // messages the sender removed
@@ -110,6 +110,13 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3, first?: (
       if (stats.failVsvgOnce) { stats.failVsvgOnce = false; return json(410, { detail: "link expired" }); }
       res.writeHead(200, { "Content-Type": "image/svg+xml" });
       return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="hsl(${(Number(m[1]) * 47) % 360} 55% 45%)"/></svg>`);
+    }
+    if (url.pathname === "/v1/clip") { // a video; like the real provider it gives a part when asked for one
+      const r = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+      const from = r ? Number(r[1]) : 0;
+      const part = stats.clip.subarray(from, r?.[2] ? Number(r[2]) + 1 : undefined);
+      res.writeHead(r ? 206 : 200, { "Content-Type": "video/mp4", "Content-Length": part.length, ...(r && { "Content-Range": `bytes ${from}-${from + part.length - 1}/${stats.clip.length}` }) });
+      return res.end(part);
     }
     m = url.pathname.match(/^\/v1\/dl\/(\w+)$/);
     if (m) {

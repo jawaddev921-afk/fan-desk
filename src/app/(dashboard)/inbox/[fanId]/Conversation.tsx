@@ -254,7 +254,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
         thumbs={(m) => m.media.slice(0, 3).map((x) => {
           const src = x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}${m.blurred ? "&blurred" : ""}` : null; // only so that a clear copy in the browser's cache is not used: the server blurs by itself
           if (!src) return <span key={x.id} className="ph-thumb lock" aria-label={`${x.type} not available`}><LockIcon /></span>;
-          return x.type === "video" || x.type === "gif" ? <video key={x.id} className="ph-thumb" src={src} muted preload="metadata" /> : <img key={x.id} className="ph-thumb" src={src} alt="" loading="lazy" />;
+          return x.type === "video" || x.type === "gif" ? <span key={x.id} className="ph-thumb lock" aria-label={x.type}><VideoIcon /></span> : <img key={x.id} className="ph-thumb" src={src} alt="" loading="lazy" />;
         })}
       />
     </>
@@ -327,8 +327,8 @@ function MediaItem({ item, src }: { item: MediaView; src: string | null }) {
   const sized = item.width && item.height ? { width: item.width, height: item.height } : {};
   const box = `media-box${loaded ? " done" : ""}${sized.width ? "" : " unsized"}`;
   if (as === "first" && item.type === "audio") return <audio key={attempt} className="msg-audio" src={url} controls preload="none" onError={onError} />;
-  if (as === "first" && item.type === "gif") return <span className={box}><video key={attempt} className="msg-media" src={url} {...sized} autoPlay loop muted playsInline onError={onError} onLoadedData={onLoad} /></span>; // OnlyFans "gifs" are short mp4 videos
-  if (as === "first" && item.type === "video") return <span className={box}><video key={attempt} className="msg-media" src={url} {...sized} controls preload="metadata" onError={onError} onLoadedData={onLoad} /></span>;
+  // Nothing of a video is loaded until someone presses play: every byte passes through our server and is paid for. OnlyFans "gifs" are short mp4 videos.
+  if (as === "first" && asVideo) return <span className={`media-box done${sized.width ? "" : " unsized"}`}><video key={attempt} className="msg-media" src={url} {...sized} controls loop={item.type === "gif"} playsInline preload="none" onError={onError} /></span>;
   return <span className={box}><img key={attempt} className="msg-media" src={url} {...sized} alt={label} loading="lazy" decoding="async" onError={onError} onLoad={onLoad} /></span>;
 }
 

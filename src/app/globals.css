@@ -341,6 +341,7 @@ input[type=checkbox]:checked::after { transform: translateX(16px); background: v
 .media-box.done { background: none; animation: none; }
 .msg-media { display: block; max-width: 280px; max-height: 320px; width: auto; height: auto; filter: blur(16px); opacity: 0.85; transition: filter 0.45s ease, opacity 0.45s ease; }
 .media-box.done .msg-media { filter: none; opacity: 1; }
+video.msg-media { background: var(--surface2); }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .msg-audio { display: block; margin-top: 8px; max-width: 280px; }
 .pay-chip { display: inline-block; margin: 0 0 6px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--attn-soft); border: 1px solid var(--amber-a40); color: var(--attn); }

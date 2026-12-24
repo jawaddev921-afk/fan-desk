@@ -86,11 +86,12 @@ export const mediaHandler: Handler = async (ctx) => {
   const mediaId = ctx.url.searchParams.get("media") ?? "";
   if (!Number.isInteger(messageId) || !mediaId) throw new HttpError(404, "Not found");
   await assertOwnChat(ctx.user.id, await holderOfMessage(account.account_id, messageId));
-  const res = await fetchMedia(account, messageId, mediaId);
+  const res = await fetchMedia(account, messageId, mediaId, ctx.req.headers.get("range"));
   if (!res?.body) throw new HttpError(404, "Media not available");
   const type = res.headers.get("content-type") ?? "";
   if (!/^(image|video|audio)\//.test(type)) throw new HttpError(415, "Not a media file");
-  return new Response(res.body, { headers: { "Content-Type": type, "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff" } });
+  const part = res.status === 206 ? res.headers.get("content-range") : null; // a part of a video
+  return new Response(res.body, { status: part ? 206 : 200, headers: { "Content-Type": type, "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", ...(part && { "Content-Range": part, "Accept-Ranges": "bytes" }) } });
 };
 
 // ---- who answers this fan: the AI or a person
