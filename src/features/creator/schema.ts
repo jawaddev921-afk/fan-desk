@@ -750,23 +750,36 @@ export function fanTurnsSince(messages: readonly { source: string; created_at: n
 /** A fan asking her to tell a story or give details: such an answer is longer than a usual text, so the length cap is doubled (it would otherwise cut the story down to its first sentence). */
 export const asksForStory = (text: string) => /\b(tell me|tell us|story|stories|experience|experiences|details|explain|describe|what happened|how did|go on)\b/i.test(text);
 const nameWords = (t: string) => (t.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) => w.replace(/ies$/, "y").replace(/s$/, "")); // "story set" also means "Stories set"
-/** The live product the fan asks for by name ("send me your stories set"), or says yes to right after she named it. Null = nothing to attach. */
-export function askedProduct<T extends { name: string; price: number; media: unknown[] }>(products: T[], fanText: string, herLast: { text: string; price: number | null } | null): T | null {
+/** She asks if he wants to see something ("want to see more?"): a plain yes to it is an order, not a reason to ask again. */
+const OFFERS = /\b(want|wanna|should i|shall i|ready to|like to)\b[^?.!]*\b(see|peek|look|show|send|unlock)\b[^?]*\?/i;
+type Said = { text: string; direction: string; price: number | null; media: { id: string }[] };
+/**
+ * The live product to attach: the one the fan asks for by name ("send me your stories set"), or says yes to. A yes to "want to see more?" without a name gets the set
+ * they were just talking about, else the first one he was not sent yet. Null = nothing to attach. `chat` ends before his last message.
+ */
+export function askedProduct<T extends { name: string; price: number; progression: number; media: { id: string }[] }>(products: T[], fanText: string, chat: Said[]): T | null {
+  const herLast = chat.filter((m) => m.direction === "out").at(-1) ?? null;
   const text = fanText.toLowerCase().replace(/[\u2018\u2019]/g, "'");
   if (/\b(don'?t|dont|not|no|never|already|expensive|too much|cheaper|discount)\b/.test(text)) return null;
   // only a plain yes: "yes send your other set" is about something else
   const said = text.match(/[a-z']+/g) ?? [];
   const yes = said.some((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|send|want)$/.test(w)) && said.every((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|please|pls|plz|send|want|i|it|me|that|babe|baby|do|now)$/.test(w));
-  const named = (t: string) => {
+  const named = (t: string, from = products) => {
     const said = new Set(nameWords(t));
-    return products
+    return from
       .filter((p) => p.price > 0 && p.media.length)
       .map((p) => ({ p, words: nameWords(p.name).filter((w) => !["set", "bundle", "the", "and", "my"].includes(w)) }))
       .filter((x) => x.words.length && x.words.every((w) => said.has(w)))
       .sort((a, b) => b.words.length - a.words.length)[0]?.p ?? null; // "stories and boobs" is the bundle, not one of the two
   };
-  const wants = /\b(send|sets?|bundle|pics?|photos?|videos?|vids?|buy|unlock|ppv)\b/.test(text);
-  return (wants ? named(text) : null) ?? (yes && herLast && !herLast.price ? named(herLast.text) : null);
+  const wants = /\b(send|sets?|bundle|pics?|photos?|videos?|vids?|buy|unlock|ppv|show me|let me see|(want|wanna|like|love|can i|could i)( to)? see)\b/.test(text);
+  const asked = wants ? named(text) : null;
+  if (asked || !yes || !herLast || herLast.price) return asked;
+  const offered = named(herLast.text);
+  if (offered || !OFFERS.test(herLast.text)) return offered;
+  const sent = new Set(chat.flatMap((m) => (m.direction === "out" && m.price ? m.media.map((x) => x.id) : [])));
+  const fresh = products.filter((p) => p.price > 0 && p.media.length && !p.media.some((m) => sent.has(m.id))).sort((a, b) => a.progression - b.progression || a.price - b.price);
+  return chat.slice(-8).reverse().map((m) => named(m.text, fresh)).find(Boolean) ?? fresh[0] ?? null;
 }
 
 /** The model wrote a locked PPV as words: the fan would get a promise with nothing attached. */

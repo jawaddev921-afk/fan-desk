@@ -1,5 +1,4 @@
-import { ChatIcon } from "@/components/common/icons.tsx";
-
+// Drawn by the layout (from the address), so that opening and closing a chat does not wait for the server.
 export default function InboxHome() {
-  return <div className="empty-hero"><span aria-hidden="true"><ChatIcon /></span><b>No chat open</b><p>Pick a fan on the left to read the conversation.</p></div>;
+  return null;
 }

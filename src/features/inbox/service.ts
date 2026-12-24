@@ -526,7 +526,8 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
   };
   let { msg, item } = await find();
   if (!msg || !item?.url || item.locked || item.gone) return null; // not ours, unknown, paid and locked, or removed by the sender
-  if (msg.direction === "in" && (await isCreatorChat(account.account_id, msg.fan_id))) return null; // another creator's content is never shown
+  const foreign = msg.direction === "in" && (await isCreatorChat(account.account_id, msg.fan_id)); // another creator's content: only ever as a blurred picture
+  if (foreign && item.type !== "photo") return null;
   let res = await api.download(item.url);
   if (res && (res.status === 410 || res.status === 403 || res.status === 404)) {
     await res.arrayBuffer().catch(() => {});
@@ -537,7 +538,16 @@ async function downloadMedia(account: Account, messageId: number, mediaId: strin
     item = (await find()).item;
     res = item?.url && !item.gone ? await api.download(item.url) : null;
   }
-  return res && res.ok ? res : null;
+  if (!res || !res.ok) return null;
+  return foreign ? blurred(res) : res;
+}
+
+/** The picture shrunk to 16 pixels and drawn large again. The detail is gone before it leaves the server, so nothing in the browser can bring it back. */
+async function blurred(res: Response): Promise<Response> {
+  const { default: sharp } = await import("sharp");
+  const tiny = await sharp(Buffer.from(await res.arrayBuffer())).rotate().resize(16, 16, { fit: "inside" }).png().toBuffer();
+  const out = await sharp(tiny).resize(480, 480, { fit: "inside", kernel: "cubic" }).blur(14).flatten().jpeg({ quality: 70 }).toBuffer();
+  return new Response(new Uint8Array(out), { headers: { "Content-Type": "image/jpeg" } });
 }
 
 // ---- live polling: new messages and their pictures without a button

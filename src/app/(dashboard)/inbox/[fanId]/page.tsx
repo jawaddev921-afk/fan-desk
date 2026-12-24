@@ -1,6 +1,4 @@
-import { Conversation } from "./Conversation.tsx";
-
-export default async function FanPage({ params }: { params: Promise<{ fanId: string }> }) {
-  const { fanId } = await params;
-  return <Conversation fanId={fanId} />;
+// Drawn by the inbox layout (from the address), so that going from chat to chat does not wait for the server.
+export default function FanPage() {
+  return null;
 }

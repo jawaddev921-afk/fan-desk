@@ -23,7 +23,7 @@ export function CommunicationsNav() {
   const links = LINKS.filter((l) => !me || me.role !== "chatter" || can(me, l.perm));
   return (
     <nav className="tabs-row" aria-label="Communications">
-      {links.map((l) => <Link key={l.href} href={l.href} className="tab-btn" aria-current={path.startsWith(l.href) ? "page" : undefined} aria-selected={path.startsWith(l.href)}>{l.icon}<span>{l.label}</span></Link>)}
+      {links.map((l) => <Link key={l.href} href={l.href} prefetch className="tab-btn" aria-current={path.startsWith(l.href) ? "page" : undefined} aria-selected={path.startsWith(l.href)}>{l.icon}<span>{l.label}</span></Link>)}
     </nav>
   );
 }

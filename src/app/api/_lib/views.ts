@@ -21,6 +21,7 @@ export type FanDetail = { fan: FanView; messages: MessageView[]; outbox: OutboxV
 // Read models: screens that mix data from several features. Features own their writes; this layer only reads.
 
 async function publicAccount(a: Account): Promise<AccountView> {
+  const [pending, counts] = await Promise.all([pendingCount(a.account_id), fanCounts(a.account_id)]);
   return {
     accountId: a.account_id,
     username: a.username,
@@ -32,7 +33,7 @@ async function publicAccount(a: Account): Promise<AccountView> {
     autoPaused: a.auto_paused_at ? { at: Number(a.auto_paused_at), reason: a.auto_pause_reason ?? "", bySystem: a.auto_paused_by === null } : null,
     note: a.note,
     settings: parseSettings(a.settings),
-    counts: { pending: await pendingCount(a.account_id), ...(await fanCounts(a.account_id)) },
+    counts: { pending, ...counts },
     sync: { status: a.sync_status, chats: a.sync_chats, messages: a.sync_messages, error: a.sync_error },
     roster: { status: a.roster_status, count: a.roster_count, total: a.roster_total },
     payments: { status: a.pay_status, count: a.pay_count },
@@ -41,9 +42,7 @@ async function publicAccount(a: Account): Promise<AccountView> {
 }
 
 export async function meView(user: SessionUser): Promise<MeView> {
-  const conn = await getConnection(user.id);
-  const aiKey = await aiKeyInfo(user.id);
-  const member = await membershipOf(user.id);
+  const [conn, aiKey, member] = await Promise.all([getConnection(user.id), aiKeyInfo(user.id), membershipOf(user.id)]);
   const chatter = member?.status === "active" ? member : null;
   const permissions = chatter ? parsePermissions(chatter.permissions) : [...TEAM_PERMISSIONS];
   const accounts = chatter ? await accessibleAccounts(user.id) : await accountsOfUser(user.id);
@@ -92,16 +91,19 @@ export const fanHandler: Handler = async (ctx): Promise<FanDetail> => {
   const account = await requireAccountAccess(ctx);
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
   await assertOwnChat(ctx.user.id, fan.assigned_user_id);
-  const outbox = await outboxOfFan(account.account_id, fan.fan_id);
+  const id = account.account_id;
+  const [outbox, fromCreator, stored, members, jazzWriting, topPercent, facts, flowItems, flows, payments] = await Promise.all([
+    outboxOfFan(id, fan.fan_id), isCreatorChat(id, fan.fan_id), recentMessages(id, fan.fan_id, 200), membersOf(account.user_id), jazzIsWriting(account, fan),
+    spendTopPercent(id, fan.total_spend), factsOf(id, fan.fan_id), itemsOf(id, "flow"), flowRunsOf(id, fan.fan_id), paymentsOfFan(id, fan.fan_id),
+  ]);
   const approver = new Map(outbox.filter((o) => o.of_message_id && o.approved_by).map((o) => [o.of_message_id!, o.approved_by!]));
   const names = await userNames([...new Set(approver.values())]);
-  const fromCreator = await isCreatorChat(account.account_id, fan.fan_id);
-  const messages = (await recentMessages(account.account_id, fan.fan_id, 200)).map(({ of_id, ...m }) => {
+  const messages = stored.map(({ of_id, ...m }) => {
     const hide = fromCreator && m.direction === "in";
-    return { ...m, sentBy: (of_id && names.get(approver.get(of_id) ?? -1)) || null, hiddenMedia: hide ? m.media.length : 0, media: hide ? [] : m.media.map(({ url, ...rest }) => ({ ...rest, viewable: url != null && !rest.gone })) };
+    return { ...m, sentBy: (of_id && names.get(approver.get(of_id) ?? -1)) || null, blurred: hide && m.media.length > 0, media: m.media.map(({ url, ...rest }) => ({ ...rest, viewable: url != null && !rest.gone && (!hide || rest.type === "photo") })) };
   });
-  const assignees = (await membersOf(account.user_id))
+  const assignees = members
     .filter(takesChats)
     .map((m) => ({ id: m.user_id, name: m.name || m.email }));
-  return { fan, messages, outbox, jazzWriting: await jazzIsWriting(account, fan), topPercent: await spendTopPercent(account.account_id, fan.total_spend), facts: await factsOf(account.account_id, fan.fan_id), flowList: (await itemsOf(account.account_id, "flow")).map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows: await flowRunsOf(account.account_id, fan.fan_id), payments: await paymentsOfFan(account.account_id, fan.fan_id), assignees };
+  return { fan, messages, outbox, jazzWriting, topPercent, facts, flowList: flowItems.map((f) => ({ id: f.id, title: f.data.title, status: f.data.status, trigger: String(f.data.nodes.find((n) => n.kind === "start")?.config.trigger ?? "") })), flows, payments, assignees };
 };

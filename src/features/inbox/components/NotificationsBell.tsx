@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { BellIcon, ChatIcon, CheckIcon, UserIcon, WarnIcon } from "@/components/common/icons.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { ago } from "@/lib/client/format.ts";
-import { enc } from "@/lib/client/api.ts";
+import { enc, keepSame } from "@/lib/client/api.ts";
+import { inboxLink } from "./FanListItem.tsx";
 import { AI_NAME } from "@/config/ai.ts";
 import type { NotificationView } from "../types.ts";
 import { Loading } from "@/components/common/Loading.tsx";
@@ -35,7 +36,7 @@ export function NotificationsBell({ open, onToggle, onClose, accountId, accountN
   useEffect(() => { setReadAt(Number(window.localStorage.getItem(key)) || 0); }, [key]);
   useEffect(() => {
     let live = true;
-    const load = () => void call<NotificationView[]>("GET", `/api/accounts/${enc(accountId)}/notifications`).then((n) => live && setItems(n)).catch(() => {});
+    const load = () => void call<NotificationView[]>("GET", `/api/accounts/${enc(accountId)}/notifications`).then((n) => live && setItems(keepSame<NotificationView[] | null>(n))).catch(() => {});
     load();
     const t = setInterval(() => { if (!document.hidden) load(); }, 30_000);
     return () => { live = false; clearInterval(t); };
@@ -70,7 +71,7 @@ export function NotificationsBell({ open, onToggle, onClose, accountId, accountN
                       <span className={`notif-ic k-${n.kind}`}><Icon kind={n.kind} /></span>
                       <span className="notif-text"><b>{n.title}</b><small className="muted">{n.line}</small></span>
                       <time title={new Date(n.at).toLocaleString()}>{n.at ? ago(n.at) : ""}</time>
-                      <Link className="icon-btn" href={`/inbox/${enc(n.fanId)}`} aria-label={`Open the chat with ${n.name}`} title="Open chat" onClick={onClose}><ChatIcon /></Link>
+                      <Link className="icon-btn" {...inboxLink(`/inbox/${enc(n.fanId)}`)} aria-label={`Open the chat with ${n.name}`} title="Open chat" onClick={onClose}><ChatIcon /></Link>
                       {n.at > readAt && <i className="unread-dot" aria-label="Unread" />}
                     </li>
                   ))}

@@ -65,7 +65,7 @@ export function Shell({ children }: { children: ReactNode }) {
             const active = pathname === t.href || pathname.startsWith(`${t.href}/`);
             const count = t.href === "/inbox" ? waiting : t.href === "/team" ? alerts : 0;
             return (
-              <Link key={t.href} href={t.href} className={`tab${active ? " active" : ""}`} aria-current={active ? "page" : undefined}>
+              <Link key={t.href} href={t.href} prefetch className={`tab${active ? " active" : ""}`} aria-current={active ? "page" : undefined}>
                 {t.label}
                 {count > 0 && <span className="count" aria-label={t.href === "/team" ? `${count} alerts` : `${count} waiting`}>{count}</span>}
               </Link>

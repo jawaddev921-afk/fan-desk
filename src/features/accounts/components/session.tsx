@@ -1,5 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { keepSame } from "@/lib/client/api.ts";
 import { useClient } from "@/lib/client/client.tsx";
 import type { AccountView, MeView } from "../types.ts";
 
@@ -31,7 +32,7 @@ export function SessionProvider({ children, initialMe = null }: { children: Reac
   const [accountId, setAccountId] = useState<string | null>(null);
 
   const refreshMe = useCallback(async () => {
-    setMe(await call<MeView>("GET", "/api/me"));
+    setMe(keepSame<MeView | null>(await call<MeView>("GET", "/api/me")));
   }, [call]);
 
   useEffect(() => {

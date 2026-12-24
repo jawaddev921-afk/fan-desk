@@ -1,10 +1,10 @@
 "use client";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
-import { CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
-import { useSelectedLayoutSegment } from "next/navigation";
+import { ChatIcon, CheckIcon, FilterIcon, PlusIcon, SearchIcon, SendIcon, SortIcon } from "@/components/common/icons.tsx";
+import { usePathname } from "next/navigation";
 import { AI_NAME } from "@/config/ai.ts";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { AccountSelect } from "@/features/accounts/components/AccountSelect.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { can, takesChats } from "@/features/accounts/types.ts";
@@ -18,6 +18,8 @@ import { FlashNote } from "@/components/common/FlashNote.tsx";
 import { SetupCard } from "../SetupCard.tsx";
 import { ImportStatus } from "./ImportStatus.tsx";
 import { InboxContext } from "./inbox-context.tsx";
+import { Conversation } from "./[fanId]/Conversation.tsx";
+import type { FanDetail } from "@/app/api/_lib/views.ts";
 
 const TIERS = [["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]] as const;
 const SORTS = [["recent", "Newest First"], ["oldest", "Oldest First"], ["spend", "Top Spenders"], ["least", "Least Spent"], ["newest_fans", "Newest Fans"], ["oldest_fans", "Oldest Fans"]] as const;
@@ -29,11 +31,35 @@ const NO_FILTERS: Filters = { min: "", max: "", within: "", hideAi: false, hideR
 const SPEND_TOP = 5000;
 const DAY = 24 * 60 * 60 * 1000;
 
-// The list stays mounted while the right side changes between /inbox (nothing chosen) and /inbox/<fan>.
-export default function InboxLayout({ children }: { children: ReactNode }) {
+/** One row. Memoised: with 500 rows, drawing them all again on every keystroke or click is what makes the page stutter. `minute` only keeps "5m ago" moving. */
+const ChatRow = memo(function ChatRow({ f, selected, aiEnabled }: { f: FanRow; selected: boolean; aiEnabled: boolean; minute: number }) {
+  return (
+    <FanListItem
+      fan={f}
+      selected={selected}
+      summary={previewOf(f.last_text) || f.ai_summary || ""}
+      unread={f.unread}
+      tags={
+        <>
+          {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
+          {f.mode === "human" && <span className="tag human">with a person</span>}
+          {f.mode === "assistant" && (f.ai_mode === "auto" ? <span className="tag need">Auto-send</span> : f.ai_on && !aiEnabled && <span className="tag ai">{AI_NAME} on</span>)}
+          {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
+          {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
+          {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
+        </>
+      }
+    />
+  );
+});
+
+// The list stays mounted while the right side changes between /inbox (nothing chosen) and /inbox/<fan>. Both are drawn here, from the address: the pages themselves are empty.
+export default function InboxLayout() {
   const { account, me, call, refreshMe } = useSession();
   const { lastSync } = useSyncState();
-  const segment = useSelectedLayoutSegment(); // the fan id when a conversation is open
+  const segment = usePathname().split("/")[2] ?? null; // the fan id when a conversation is open
+  const [chats] = useState(() => new Map<string, FanDetail>());
+  const minute = Math.floor(Date.now() / 60_000);
   const { sync, busy } = useSync();
   const [tier, setTier] = useState("");
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -56,7 +82,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
   const canAssign = !!me && (me.role === "owner" || can(me, "team.assign_creators"));
   const [assignees, setAssignees] = useState<{ id: number; name: string }[]>([]);
   const [groups, setGroups] = useState<{ id: number; name: string; member_ids: number[] }[]>([]);
-  const [countRows, setCountRows] = useState<FanRow[] | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
 
   useEffect(() => {
@@ -100,17 +125,6 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
     };
   }, [accountId, tier, filters, sort, unreadFirst, review, search, version, lastSync?.at, assignedFilter, assignedTo, call]);
 
-  // Counts for manager view (unfiltered by assignment).
-  useEffect(() => {
-    if (!accountId || !canAssign) { setCountRows(null); return; }
-    let live = true;
-    const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(tier && { tier }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }) });
-    void call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans?${p}`)
-      .then((f) => live && setCountRows(f))
-      .catch(() => {});
-    return () => { live = false; };
-  }, [accountId, canAssign, sort, unreadFirst, search, tier, filters, version, lastSync?.at, call]);
-
   // A click anywhere outside the open panel (or Esc) closes it.
   useEffect(() => {
     if (!panel) return;
@@ -121,7 +135,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [panel]);
 
-  const value = useMemo(() => ({ reload }), [reload]);
+  const value = useMemo(() => ({ reload, chats }), [reload, chats]);
 
   // While the first import or the fan roster runs in the background, keep its progress fresh (the chat list reloads itself every few seconds).
   const importing = account?.sync.status === "running" || account?.roster.status === "running";
@@ -216,24 +230,7 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
               <Loading />
             ) : shown.length ? (
               shown.map((f) => (
-                <div key={f.fan_id}>
-                <FanListItem
-                  fan={f}
-                  selected={segment === f.fan_id}
-                  summary={previewOf(f.last_text) || f.ai_summary || ""}
-                  unread={f.unread}
-                  tags={
-                    <>
-                      {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
-                      {f.mode === "human" && <span className="tag human">with a person</span>}
-                      {f.mode === "assistant" && (f.ai_mode === "auto" ? <span className="tag need">Auto-send</span> : f.ai_on && !account.aiEnabled && <span className="tag ai">{AI_NAME} on</span>)}
-                      {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
-                      {f.last_paid_at != null && Date.now() - f.last_paid_at < 2 * DAY && <span className="tag ai">Hot buyer</span>}
-                      {f.subscribed_at != null && Date.now() - f.subscribed_at < 7 * DAY && <span className="tag ai">New subscriber</span>}
-                    </>
-                  }
-                />
-                </div>
+                <ChatRow key={f.fan_id} f={f} selected={segment === f.fan_id} aiEnabled={account.aiEnabled} minute={minute} />
               ))
             ) : fans.length ? (
               <div className="empty muted">No chats match.</div>
@@ -248,7 +245,9 @@ export default function InboxLayout({ children }: { children: ReactNode }) {
             )}
           </div>
         </aside>
-        <section className="detail">{children}</section>
+        <section className="detail">
+          {segment ? <Conversation key={`${account.accountId}/${segment}`} fanId={segment} /> : <div className="empty-hero"><span aria-hidden="true"><ChatIcon /></span><b>No chat open</b><p>Pick a fan on the left to read the conversation.</p></div>}
+        </section>
       </div>
     </InboxContext.Provider>
   );

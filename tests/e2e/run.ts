@@ -162,9 +162,9 @@ try {
     await signedWebhook(token, HOOK_SECRET, msgEvt(A1, Number(fan), "hi there"), `creator-${fan}`);
     for (const [dir, p] of [["in", price], ["in", null], ["out", null]] as const) await q("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, media, price) VALUES (?, ?, ?, ?, 'look', ?, ?::jsonb, ?)", A1, fan, dir, dir === "in" ? "fan" : "human", Date.now(), JSON.stringify([{ id: "77", type: "photo", locked: false, price: 0, url: "https://example.invalid/x.jpg" }]), p);
   }
-  const shown = async (fan: string) => ((await u1.call("GET", `/api/accounts/${A1}/fans/${fan}`)).json.messages as { direction: string; text: string; media: unknown[]; hiddenMedia: number }[]).filter((m) => m.text === "look").map((m) => `${m.direction}:${m.media.length}:${m.hiddenMedia}`).join(" ");
+  const shown = async (fan: string) => ((await u1.call("GET", `/api/accounts/${A1}/fans/${fan}`)).json.messages as { direction: string; text: string; media: unknown[]; blurred: boolean }[]).filter((m) => m.text === "look").map((m) => `${m.direction}:${m.media.length}:${m.blurred}`).join(" ");
   const [ofCreator, ofFan] = [await shown("9201"), await shown("9202")];
-  check("another creator's media is left out of the chat, our own and a fan's stay", ofCreator === "in:0:1 in:0:1 out:1:0" && ofFan === "in:1:0 in:1:0 out:1:0", `${ofCreator} | ${ofFan}`);
+  check("another creator's media is marked blurred, our own and a fan's are not", ofCreator === "in:1:true in:1:true out:1:false" && ofFan === "in:1:false in:1:false out:1:false", `${ofCreator} | ${ofFan}`);
 
   // ---- Jazz for one chat only: the account's "Handle chats" is off, one chat is switched on
   const jazzOf = (fan: string, on: boolean, who = u1) => who.call("POST", `/api/accounts/${A1}/fans/${fan}/jazz`, { on });

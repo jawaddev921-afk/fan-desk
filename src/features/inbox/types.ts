@@ -67,8 +67,8 @@ export type MessageView = {
   text: string;
   created_at: number;
   media: MediaView[];
-  /** How many photos/videos of this message are left out because the sender is another creator. */
-  hiddenMedia?: number;
+  /** The sender is another creator: his photos come blurred from the server, his videos not at all. Nobody can switch that off. */
+  blurred?: boolean;
   /** Who sent this reply from Fan Desk (an owner or a chatter), when known. */
   sentBy?: string | null;
   /** A paid message: its price, and whether the fan opened (bought) it. */

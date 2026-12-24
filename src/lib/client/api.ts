@@ -24,3 +24,6 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 }
 
 export const enc = encodeURIComponent;
+
+/** For a setState after a poll: the old object when nothing changed, so React does not draw the screen again. */
+export const keepSame = <T,>(next: T) => (prev: T): T => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);

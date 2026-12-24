@@ -166,14 +166,24 @@ test("her facts come before the long blocks, the ones a question asks for go fir
 });
 
 test("which set the fan asks for: by its name, or a yes right after she named it", () => {
-  const p = (name: string, price = 10, media = [{}]) => ({ name, price, media });
+  const p = (name: string, price = 10, media = [{ id: name }], progression = 1) => ({ name, price, media, progression });
+  const line = (text: string, direction = "out", price: number | null = null, media: { id: string }[] = []) => ({ text, direction, price, media });
   const all = [p("Stories set"), p("Boobs set"), p("Stories + Boobs bundle"), p("Threesome set"), p("Free set", 0), p("Empty set", 5, [])];
-  const got = (fan: string, her: string | null = null, price: number | null = null) => askedProduct(all, fan, her ? { text: her, price } : null)?.name ?? null;
+  const got = (fan: string, her: string | null = null, price: number | null = null) => askedProduct(all, fan, her ? [line(her, "out", price)] : [])?.name ?? null;
   assert.equal(got("can you send me your story set"), "Stories set");
   assert.equal(got("yes can you send your threesome set"), "Threesome set");
   assert.equal(got("send stories and boobs"), "Stories + Boobs bundle");
   assert.equal(got("yes please", "the Threesome set is $24.99, want it?"), "Threesome set");
   assert.equal(got("yes please", "here is the Threesome set", 24.99), null); // she already sent it
+  assert.equal(got("i want to see your boobs"), "Boobs set");
+  // one yes is enough: no second question about which set
+  const more = line("ooh you like the shape? i work hard on those. want to see more?");
+  const pick = (chat: ReturnType<typeof line>[], fan = "yes") => askedProduct(all, fan, chat)?.name ?? null;
+  assert.equal(pick([line("love your boobs", "in"), more]), "Boobs set"); // what they were talking about
+  assert.equal(pick([line("hi", "in"), more]), "Stories set"); // nothing named: the first one
+  assert.equal(pick([line("here you go", "out", 9.99, [{ id: "Stories set" }]), line("nice", "in"), more]), "Boobs set"); // not the one he was sent already
+  assert.equal(pick([line("want to tell me about your day?")]), null); // a yes to small talk is not an order
+  assert.equal(pick([more], "hi"), null);
   for (const no of ["hi", "i love your boobs", "the stories set is too expensive", "i don't want the boobs set", "can you send your ass set", "send the empty set", "send me the free set"]) assert.equal(got(no, "the Threesome set is $24.99"), null, no);
 });
 

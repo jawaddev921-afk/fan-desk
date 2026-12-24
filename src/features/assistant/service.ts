@@ -394,7 +394,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   }
   const known = factsBlock(await factsOf(accountId, fanId)); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
-  const set = askedProduct(profile.products, last.text, history.filter((m) => m.direction === "out").at(-1) ?? null);
+  const set = askedProduct(profile.products, last.text, history.slice(0, -1));
   const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : ""), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);

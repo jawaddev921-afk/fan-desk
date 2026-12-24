@@ -145,6 +145,18 @@ test("right after a refresh a dead link does not make the server read the chat a
   assert.equal(fake.stats.conversation - before, 1);
 });
 
+test("another creator's photo leaves the server only as a blur, his video and a file that cannot be blurred not at all", async () => {
+  const account = (await accounts.getAccount(ACCT))!;
+  const media = [{ id: "p1", type: "photo", locked: false, price: 0, url: `${process.env.OFMAPI_BASE_URL}/vsvg/3` }, { id: "v1", type: "video", locked: false, price: 0, url: `${process.env.OFMAPI_BASE_URL}/vsvg/4` }, { id: "bad", type: "photo", locked: false, price: 0, url: `${process.env.OFMAPI_BASE_URL}/accounts` }];
+  const add = async (price: number | null) => (await db.one<{ id: number }>("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, media, price) VALUES (?, '1000', 'in', 'fan', 'look', 1, ?::jsonb, ?) RETURNING id", [ACCT, JSON.stringify(media), price]))!.id;
+  const id = await add(null);
+  const type = async (m: string) => (await inbox.fetchMedia(account, id, m))?.headers.get("content-type") ?? null;
+  assert.equal(await type("p1"), "image/svg+xml"); // an ordinary fan: the file as it is
+  await add(15); // he sends a paid message: only creators can
+  assert.deepEqual([await type("p1"), await type("v1"), await type("bad")], ["image/jpeg", null, null]);
+  await db.run("DELETE FROM messages WHERE account_id = ? AND fan_id = '1000' AND text = 'look'", [ACCT]);
+});
+
 test("locked media, unknown media and another account's message give nothing", async () => {
   const account = (await accounts.getAccount(ACCT))!;
   const msg = await mediaOf(1000 * 10 + 1);
@@ -215,16 +227,14 @@ test("a dropped connection is tried once more, and a second drop is a clean null
   assert.equal(await inbox.fetchMedia(account, msg.id, "1000-photo"), null); // both tries dropped: "not available", the call does not throw
 });
 
-test("another creator's photo is never served; a fan's is, also when his tip carries a price", async () => {
+test("a fan's photo is served as it is, also when his tip carries a price; one that asks for money is another creator", async () => {
   const account = (await accounts.getAccount(ACCT))!;
   const msg = await mediaOf(1000 * 10 + 1);
   const add = (text: string) => db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price) VALUES (?, '1000', 'in', 'fan', ?, 1, 20)", [ACCT, text]);
   await add("[tip] for you");
   assert.equal((await inbox.fetchMedia(account, msg.id, "1000-photo"))?.status, 200);
   await add("my new video, unlock it"); // only a creator can ask for money
-  const before = fake.stats.downloads;
-  assert.equal(await inbox.fetchMedia(account, msg.id, "1000-photo"), null);
-  assert.equal(fake.stats.downloads, before); // refused before asking the provider
+  assert.equal(await inbox.fetchMedia(account, msg.id, "1000-photo"), null); // this test file is no real picture, so it cannot be blurred: nothing, never the original
   await db.run("DELETE FROM messages WHERE account_id = ? AND fan_id = '1000' AND price = 20", [ACCT]);
 });
 

@@ -3,12 +3,12 @@ import { money } from "@/lib/client/format.ts";
 import { Loading } from "@/components/common/Loading.tsx";
 import Link from "next/link";
 import { AI_NAME } from "@/config/ai.ts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Composer } from "@/features/assistant/components/Composer.tsx";
 import { DraftCard } from "@/features/assistant/components/DraftCard.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { can } from "@/features/accounts/types.ts";
-import { fanName, avatarSrc } from "@/features/inbox/components/FanListItem.tsx";
+import { fanName, avatarSrc, inboxLink } from "@/features/inbox/components/FanListItem.tsx";
 import { FanInsights } from "@/features/inbox/components/FanInsights.tsx";
 import { FanPanel } from "@/features/inbox/components/FanPanel.tsx";
 import { lockedLabel, readMessage } from "@/features/inbox/schema.ts";
@@ -20,19 +20,18 @@ import type { MediaView, MessageView } from "@/features/inbox/types.ts";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { Select } from "@/components/common/Select.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
-import { ApiError, enc } from "@/lib/client/api.ts";
+import { ApiError, enc, keepSame } from "@/lib/client/api.ts";
 import { useInbox } from "../inbox-context.tsx";
 
 // One fan's chat: the messages, the AI's drafts waiting for approval, and the box to answer yourself.
 // It mixes the inbox feature (messages) with the assistant feature (drafts, replies), so it lives in the app layer.
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function Conversation({ fanId }: { fanId: string }) {
+export const Conversation = memo(function Conversation({ fanId }: { fanId: string }) {
   const { me, account, call, run, refreshMe, setFlash } = useSession();
-  const { reload } = useInbox();
+  const { reload, chats } = useInbox();
   const { confirm, prompt } = useDialogs();
   const accountId = account?.accountId;
-  const [detail, setDetail] = useState<FanDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -40,17 +39,21 @@ export function Conversation({ fanId }: { fanId: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const accountBase = accountId ? `/api/accounts/${enc(accountId)}` : "";
   const base = accountId ? `${accountBase}/fans/${enc(fanId)}` : "";
+  const [detail, setDetail] = useState<FanDetail | null>(chats.get(base) ?? null);
 
   const load = useCallback(async () => {
     if (!base) return;
     try {
-      setDetail(await call<FanDetail>("GET", base));
+      const next = await call<FanDetail>("GET", base);
+      chats.set(base, next);
+      if (chats.size > 30) chats.delete(chats.keys().next().value!);
+      setDetail(next.fan.remind_at == null ? keepSame<FanDetail | null>(next) : next); // a reminder turns due by the clock, not by a change
       setMissing(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) setMissing(true);
       else throw err;
     }
-  }, [base, call]);
+  }, [base, call, chats]);
 
   // Opening a chat reads that one chat again in the background (new messages, fresh media links); what is stored shows at once.
   useEffect(() => {
@@ -59,7 +62,6 @@ export function Conversation({ fanId }: { fanId: string }) {
   }, [base, call, load]);
 
   useEffect(() => {
-    setDetail(null);
     load().catch(() => {});
   }, [load]);
 
@@ -82,9 +84,9 @@ export function Conversation({ fanId }: { fanId: string }) {
 
   // After any change: show it here, update the list, and refresh the waiting count in the top bar.
   async function afterChange() {
-    await load();
     reload();
-    await refreshMe().catch(() => {});
+    void refreshMe().catch(() => {});
+    await load();
   }
   async function act(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -122,32 +124,42 @@ export function Conversation({ fanId }: { fanId: string }) {
     <>
       <div className="chat-col">
       <div className="detail-head">
-        <Link href="/inbox" className="back" aria-label="Back to the list">&larr;<span className="back-label"> Inbox</span></Link>
+        <Link {...inboxLink("/inbox")} className="back" aria-label="Back to the list">&larr;<span className="back-label"> Inbox</span></Link>
         <Avatar name={fanName(fan)} id={fan.fan_id} src={avatarSrc(fan)} />
-        <h2 className="who-name">{fanName(fan)}</h2>
-        {canNotes && <Nickname value={fan.nickname ?? ""} onSave={(nickname) => act(() => call("PATCH", base, { nickname }))} />}
-        {fan.mode === "human" && <span className="tag human">with a person</span>}
-        {fan.assigned_name && <span className="tag ai" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}>Assigned: {fan.assigned_name}</span>}
-        {fan.remind_at != null && (
-          <span className={`tag ${fan.remind_at <= Date.now() ? "need" : "ai"}`}>
-            {fan.remind_at <= Date.now() ? "Reminder" : `Reminder ${new Date(fan.remind_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
-            {canNotes && <button type="button" className="tag-x" aria-label="Clear the reminder" onClick={() => void act(() => call("PATCH", base, { remindMinutes: null }))}>&times;</button>}
-          </span>
-        )}
-        <span className="grow" />
-        {(jazzOn || mayJazz) && <label className="chat-jazz" title={jazzOn ? `${AI_NAME} ${sendMode === "auto" ? "answers" : "writes drafts for"} this chat` : `Switch ${AI_NAME} on for this chat only`}>{AI_NAME}<input type="checkbox" role="switch" aria-label={`${AI_NAME} for this chat`} checked={jazzOn} disabled={busy || !mayJazz} onChange={(e) => { const on = e.target.checked; void act(() => call("POST", `${base}/jazz`, { on })); }} /></label>}
-        {jazzOn && perms.includes("izzy.setup_settings") && <span className="chat-mode"><Select ariaLabel="How replies go out in this chat" value={sendMode} disabled={busy} onChange={(v) => void setSendMode(v)} options={[{ value: "draft", label: "Draft" }, { value: "auto", label: "Auto-send" }]} /></span>}
-        {canReply && (
-          <button type="button" className="help-btn" title="Ask for help: tell the Team Manager you need help with this chat" aria-label="Ask for help with this chat" onClick={() => void run(async () => {
-            const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true, title: "Ask for help" });
-            if (note === null) return;
-            await call("POST", `${base}/help`, { note });
-            setFlash({ kind: "ok", text: "Asked. They will see it on the Team tab." });
-          })}><UsersIcon /> Help</button>
-        )}
-        <button className={`icon-btn${findOpen ? " on" : ""}`} aria-label="Search in this chat" aria-expanded={findOpen} title="Search in this chat" onClick={() => { setFindOpen((v) => !v); setFind(""); }}><SearchIcon /></button>
-        <a className="icon-btn" href={`https://onlyfans.com/my/chats/chat/${encodeURIComponent(fan.fan_id)}`} target="_blank" rel="noreferrer" aria-label="Open this chat on OnlyFans" title="Open this chat on OnlyFans"><LinkIcon /></a>
-        <Link className="icon-btn close-chat" href="/inbox" aria-label="Close this chat" title="Close this chat"><CloseIcon /></Link>
+        <div className="who-fan">
+          <div className="who-line">
+            <h2 className="who-name" title={fanName(fan)}>{fanName(fan)}</h2>
+            {canNotes && <Nickname value={fan.nickname ?? ""} onSave={(nickname) => act(() => call("PATCH", base, { nickname }))} />}
+          </div>
+          <div className="who-sub">
+            {Number(fan.total_spend) > 0 && <b className="spend">{money(fan.total_spend)} spent</b>}
+            {fan.mode === "human" && <span className="tag human">with a person</span>}
+            {fan.assigned_name && <span className="who-holder" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}><UsersIcon /> <span>{fan.assigned_name}</span></span>}
+            {fan.remind_at != null && (
+              <span className={`tag ${fan.remind_at <= Date.now() ? "need" : "ai"}`}>
+                {fan.remind_at <= Date.now() ? "Reminder" : `Reminder ${new Date(fan.remind_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+                {canNotes && <button type="button" className="tag-x" aria-label="Clear the reminder" onClick={() => void act(() => call("PATCH", base, { remindMinutes: null }))}>&times;</button>}
+              </span>
+            )}
+          </div>
+        </div>
+        {(jazzOn || mayJazz) && <div className={`jazz-ctl${jazzOn ? " on" : ""}`}>
+          <label className="chat-jazz" title={jazzOn ? `${AI_NAME} ${sendMode === "auto" ? "answers" : "writes drafts for"} this chat` : `Switch ${AI_NAME} on for this chat only`}><span className="jazz-av" aria-hidden="true">{AI_NAME.charAt(0)}</span><b>{AI_NAME}</b><input type="checkbox" role="switch" aria-label={`${AI_NAME} for this chat`} checked={jazzOn} disabled={busy || !mayJazz} onChange={(e) => { const on = e.target.checked; void act(() => call("POST", `${base}/jazz`, { on })); }} /></label>
+          {jazzOn && perms.includes("izzy.setup_settings") && <span className="chat-mode"><Select ariaLabel="How replies go out in this chat" value={sendMode} disabled={busy} onChange={(v) => void setSendMode(v)} options={[{ value: "draft", label: "Draft" }, { value: "auto", label: "Auto-send" }]} /></span>}
+        </div>}
+        <div className="head-tools">
+          {canReply && (
+            <button type="button" className="help-btn" title="Ask for help: tell the Team Manager you need help with this chat" aria-label="Ask for help with this chat" onClick={() => void run(async () => {
+              const note = await prompt("What do you need help with? (optional) The Team Manager is told about this chat.", { optional: true, title: "Ask for help" });
+              if (note === null) return;
+              await call("POST", `${base}/help`, { note });
+              setFlash({ kind: "ok", text: "Asked. They will see it on the Team tab." });
+            })}><UsersIcon /> <span>Help</span></button>
+          )}
+          <button className={`icon-btn${findOpen ? " on" : ""}`} aria-label="Search in this chat" aria-expanded={findOpen} title="Search in this chat" onClick={() => { setFindOpen((v) => !v); setFind(""); }}><SearchIcon /></button>
+          <a className="icon-btn" href={`https://onlyfans.com/my/chats/chat/${encodeURIComponent(fan.fan_id)}`} target="_blank" rel="noreferrer" aria-label="Open this chat on OnlyFans" title="Open this chat on OnlyFans"><LinkIcon /></a>
+          <Link className="icon-btn close-chat" {...inboxLink("/inbox")} aria-label="Close this chat" title="Close this chat"><CloseIcon /></Link>
+        </div>
       </div>
       {findOpen && <div className="find-bar"><input autoFocus type="search" aria-label="Search in this chat" placeholder="Search in this chat" value={find} onChange={(e) => setFind(e.target.value)} /></div>}
       <div className="scroll" ref={scroller}>
@@ -163,14 +175,14 @@ export function Conversation({ fanId }: { fanId: string }) {
           if (note.kind === "payment") return <div key={m.id} className="msg system"><span className="pay-chip">{note.label}{note.amount != null ? ` \u00b7 ${money(note.amount)}` : ""}</span></div>;
           return (
           <div key={m.id} className={`msg ${m.source === "system" ? "system" : m.direction}${ppv(m) ? (m.opened ? " ppv paid" : " ppv unpaid") : ""}`}>
-            {m.media.some((x) => x.locked) && <LockedMedia items={m.media.filter((x) => x.locked)} />}
-            <MediaGrid lock={ppv(m) && !m.opened} items={m.media.filter((x) => !x.locked)} srcOf={(x) => (x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}` : null)} />
+            {!m.blurred && m.media.some((x) => x.locked) && <LockedMedia items={m.media.filter((x) => x.locked)} />}
+            <MediaGrid lock={ppv(m) && !m.opened} hidden={m.blurred} items={m.blurred ? m.media : m.media.filter((x) => !x.locked)} srcOf={(x) => (x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}${m.blurred ? "&blurred" : ""}` : null)} />
             {note.kind === "tip" && <span className="pay-chip">Tip{note.amount != null ? ` \u00b7 ${money(note.amount)}` : ""}</span>}
             {note.kind === "tip" ? (note.text && <div>{note.text}</div>) : note.kind === "text" ? note.text : null}
-            {!!m.hiddenMedia && <span className="media-tag">{m.hiddenMedia} media hidden: another creator&apos;s content</span>}
-            {note.kind === "media-only" && m.media.length === 0 && !m.hiddenMedia && <span className="media-tag">{note.count} media</span>}
+            {note.kind === "media-only" && m.media.length === 0 && <span className="media-tag">{note.count} media</span>}
             <span className="msg-foot"><span>{m.direction === "out" ? (m.sentBy ? `Sent by ${m.sentBy}` : m.source === "assistant" ? AI_NAME : "") : ""}</span><time dateTime={new Date(m.created_at).toISOString()}>{clock(m.created_at)}</time></span>
             {ppv(m) && <div className="ppv-bar"><LockIcon /><b>{money(m.price!)} {m.opened ? "paid" : "not paid yet"}</b>{!m.opened && <HourglassIcon />}</div>}
+            {m.blurred && <div className="ppv-bar"><LockIcon /><b>Another creator&apos;s content{m.price ? ` \u00b7 ${money(m.price)}` : ""}</b></div>}
           </div>
           );
         })}
@@ -227,14 +239,14 @@ export function Conversation({ fanId }: { fanId: string }) {
       </div>
       <FanPanel fan={fan} jazzOn={jazzOn} facts={detail.facts} flows={detail.flows} flowList={detail.flowList} payments={detail.payments} messages={messages} topPercent={detail.topPercent} base={base} changed={load}
         thumbs={(m) => m.media.slice(0, 3).map((x) => {
-          const src = x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}` : null;
+          const src = x.viewable && !x.locked && !x.gone ? `${accountBase}/media?message=${m.id}&media=${encodeURIComponent(x.id)}${m.blurred ? "&blurred" : ""}` : null; // only so that a clear copy in the browser's cache is not used: the server blurs by itself
           if (!src) return <span key={x.id} className="ph-thumb lock" aria-label={`${x.type} not available`}><LockIcon /></span>;
           return x.type === "video" || x.type === "gif" ? <video key={x.id} className="ph-thumb" src={src} muted preload="metadata" /> : <img key={x.id} className="ph-thumb" src={src} alt="" loading="lazy" />;
         })}
       />
     </>
   );
-}
+});
 
 const MAX_SHOWN = 9;
 const ppv = (m: MessageView) => m.direction === "out" && (m.price ?? 0) > 0; // a paid message he was sent: a bar under it says if he bought it
@@ -244,8 +256,9 @@ const shapeOf = (x: MediaView) => (x.width && x.height ? (x.height / x.width > 1
 /**
  * The pictures and videos of one message in neat boxes (a collage): one picture keeps its shape (portrait, landscape or square) in a box of a fixed width;
  * two are side by side; three are one wide and two square; four a 2 x 2; more a grid of three columns with "+N" on the last one. Audio is a player under them.
+ * `hidden` = another creator's content: the same boxes, a photo as the blur the server made, anything else (video, not bought) a frosted box.
  */
-function MediaGrid({ items, srcOf, lock = false }: { items: MediaView[]; srcOf: (x: MediaView) => string | null; lock?: boolean }) {
+function MediaGrid({ items, srcOf, lock = false, hidden = false }: { items: MediaView[]; srcOf: (x: MediaView) => string | null; lock?: boolean; hidden?: boolean }) {
   const audio = items.filter((x) => x.type === "audio");
   const visual = items.filter((x) => x.type !== "audio");
   const n = visual.length;
@@ -256,7 +269,7 @@ function MediaGrid({ items, srcOf, lock = false }: { items: MediaView[]; srcOf: 
         <div className={`media-grid ${n > 4 ? "many" : `n${n}`}`}>
           {shown.map((x, i) => (
             <span key={x.id} className={`cell ${n === 1 ? shapeOf(x) : n === 3 && i === 0 ? "wide" : "square"}`}>
-              <MediaItem item={x} src={srcOf(x)} />
+              {hidden && !srcOf(x) ? <span className="cell-frost" role="img" aria-label={`Hidden ${x.type}`}>{x.type === "photo" ? <LockIcon /> : <VideoIcon />}</span> : <MediaItem item={x} src={srcOf(x)} />}
               {(x.type === "video" || x.type === "gif") && x.duration ? <span className="dur"><VideoIcon /> {length(x.duration)}</span> : null}
               {lock && <span className="cell-lock" aria-label="Not paid yet"><LockIcon /></span>}
               {n > MAX_SHOWN && i === MAX_SHOWN - 1 && <span className="more-n">+{n - MAX_SHOWN + 1}</span>}

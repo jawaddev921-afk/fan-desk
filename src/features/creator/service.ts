@@ -341,8 +341,19 @@ export async function avoidWordsOf(accountId: string): Promise<string[]> {
   return (Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean);
 }
 
+/** Reads every message of the account, and the answer hardly moves: once an hour is enough. */
+function typicalWords(accountId: string): Promise<number | null> {
+  const seen = singleton("typical-words", () => new Map<string, { at: number; value: Promise<number | null> }>());
+  const hit = seen.get(accountId);
+  if (hit && Date.now() - hit.at < 60 * 60 * 1000) return hit.value;
+  const value = herTypicalWords(accountId);
+  seen.set(accountId, { at: Date.now(), value });
+  value.catch(() => seen.delete(accountId));
+  return value;
+}
+
 export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; products: ItemData["product"][]; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
-  const [typical, row, updates, products, samples, scripts] = await Promise.all([herTypicalWords(accountId), q.bioRowOf(accountId), itemsOf(accountId, "update"), itemsOf(accountId, "product"), itemsOf(accountId, "sample"), itemsOf(accountId, "script")]);
+  const [typical, row, updates, products, samples, scripts] = await Promise.all([typicalWords(accountId), q.bioRowOf(accountId), itemsOf(accountId, "update"), itemsOf(accountId, "product"), itemsOf(accountId, "sample"), itemsOf(accountId, "script")]);
   const now = Date.now();
   const live = products.filter((p) => p.live);
   return {
