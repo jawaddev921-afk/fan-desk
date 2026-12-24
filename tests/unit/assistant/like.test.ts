@@ -11,14 +11,15 @@ let refuse = false;
 let silent = false;
 let busy = false;
 let reply = ""; // what the model writes; empty = no credits
+let handsOff = false; // the model gives up
 let hangUp = () => {};
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
   if (url.pathname.endsWith("/chat/completions") && silent) return (hangUp = () => req.socket.destroy()), true; // the model never answers
   if (url.pathname.endsWith("/chat/completions") && busy) return json(429, {}), true;
-  if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
+  if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: handsOff, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
-  if (req.method === "GET" && /\/conversations\/(777|90\d)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
+  if (req.method === "GET" && /\/conversations\/(777|90\d+)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (!send && req.method !== "PATCH") return false;
   let raw = "";
   req.on("data", (c) => (raw += c)).on("end", () => {
@@ -355,4 +356,46 @@ test("the reasons for a hand-off come from a fixed list, and ordinary talk is no
   assert.equal(restrictedTopic("wanna meet you so bad")?.topic, "Meeting in real life");
   assert.equal(restrictedTopic("i\u2019m 16 years old")?.topic, "Minors");
   assert.equal(restrictedTopic("can i pay you on paypal")?.topic, "Paying outside OnlyFans");
+});
+
+test("a service ticked in the Bio gets one warm line and a person; one not ticked gets a kind no; a price question never gets a stock line", async () => {
+  await db.run("UPDATE creator_bio SET bio = jsonb_set(bio::jsonb, '{services}', '[\"Dick rating\"]') WHERE account_id = ?", [A]);
+  let n = 9600;
+  const asks = async (fan: number, text: string, mode: "draft" | "auto") => {
+    await event("messages.received", `sv${++n}`, { from_user_id: fan, conversation_id: "c", message: { id: n, text, created_at: new Date().toISOString(), user: { id: fan, username: `u${fan}`, name: "Lalo" } } });
+    await db.run("UPDATE fans SET ai_mode = ? WHERE account_id = ? AND fan_id = ?", [mode, A, String(fan)]);
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    const f = (await getFan(A, String(fan)))!;
+    return { mode: f.mode, why: f.handoff_reason, out: await db.all<{ text: string; status: string }>("SELECT text, status FROM outbox WHERE account_id = ? AND fan_id = ? ORDER BY created_at", [A, String(fan)]) };
+  };
+  const due = async (fan: number) => { await db.run("UPDATE outbox SET next_attempt_at = 0 WHERE account_id = ? AND fan_id = ?", [A, String(fan)]); await runWorkerTick(); };
+  const status = async (fan: number) => (await db.one<{ status: string }>("SELECT status FROM outbox WHERE account_id = ? AND fan_id = ? ORDER BY created_at DESC LIMIT 1", [A, String(fan)]))!.status;
+  const drafted = await asks(9001, "can you rate my dick", "draft");
+  assert.deepEqual([drafted.mode, drafted.why, drafted.out.length, drafted.out[0]!.status], ["human", "Asked for a service: Dick rating", 1, "draft"]);
+  assert.match(drafted.out[0]!.text, /get back to you/);
+
+  assert.equal((await asks(9002, "can you rate my dick", "auto")).out[0]!.status, "queued");
+  await due(9002);
+  assert.equal(await status(9002), "sent"); // the one line that may follow the hand-off
+  await asks(9003, "can you rate my dick", "auto");
+  await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at) VALUES (?, '9003', 'out', 'human', 'hey, me here', ?)", [A, Date.now() + 1000]);
+  await due(9003);
+  assert.equal(await status(9003), "rejected"); // a person was faster
+  await db.run("UPDATE outbox SET status = 'queued', approved_by = ? WHERE account_id = ? AND fan_id = '9001'", [user.id, A]);
+  await due(9001);
+  assert.equal(await status(9001), "sent"); // approved by a person
+
+  try {
+    reply = "x";
+    handsOff = true;
+    const no = await asks(9004, "do you do customs", "draft");
+    assert.equal(no.mode, "assistant");
+    assert.match(no.out[0]!.text, /don't do that one/);
+    const price = await asks(9005, "how much i can pay for it", "draft");
+    assert.deepEqual([price.mode, price.why, price.out.length], ["human", "Asked for a price", 0]);
+  } finally {
+    reply = "";
+    handsOff = false;
+  }
 });

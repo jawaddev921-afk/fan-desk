@@ -11,7 +11,7 @@ import { rateLimit } from "../auth/service.ts";
 import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
 import type { ItemData } from "../creator/types.ts";
 import { askedProduct, fakesPpv, polishReply } from "../creator/schema.ts";
-import { handoffLabel, notArrived, restrictedTopic, violation } from "./schema.ts";
+import { handoffLabel, isServiceReason, notArrived, restrictedTopic, SERVICE_HOLD, SERVICE_NO, serviceReason, violation } from "./schema.ts";
 import { asksAboutHer, asksForFacts, isBotQuestion, isCustomRequest } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
 import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
@@ -155,6 +155,8 @@ const decideOnce = async (s: Settings, fan: Fan, history: Message[], profile: st
 const FLIRTY = /\b(make love|have sex|sex|fuck|fucking|horny|naked|nudes?|turn(s|ed)? me on|kiss you|want you|touch you|taste you|suck|cum|so hard|wet|dick|cock|pussy|boobs|tits|ass|sexy)\b/i;
 const NEEDS_PERSON = /\b(underage|minor|(i'?m|im|i am) (1[0-7]|[1-9])\b|1[0-7] ?(yo|y\/o|years? old)|suicide|kill myself|self.?harm|meet (up|in person)|come over|refund|chargeback|police|lawyer)\b/i;
 const SALES = /\b(how much|price|cost|buy|purchase|for sale|sell(ing)?|videos?|vids?|pics?|photos?|content|custom|bundle|sets?|send me|menu|worth|discount|cheaper|cheap|expensive|too much|lower|half price|deal|sale)\b/i;
+/** He asks what it costs: an answer without a price loses the sale. */
+const ASKS_PRICE = /\b(how much|what('?s| is) (the|your) (price|cost|rate)|price|cost)\b/i;
 export const isFlirty = (text: string) => (FLIRTY.test(text) || SALES.test(text)) && !NEEDS_PERSON.test(text);
 /** Reasons only a person can handle (the same list the prompt gives): safety, meetings, refunds, bots, promises, custom orders. Everything else the model may not hand off by itself. */
 const needsPerson = (text: string) => NEEDS_PERSON.test(text) || isBotQuestion(text) || asksForFacts(text) || notArrived(text) || isCustomRequest.test(text) || /\b(talk to (her|the creator)|real her|speak to)\b/i.test(text);
@@ -242,6 +244,8 @@ async function decideReply(s: Settings, fan: Fan, history: Message[], profile: s
   const refused = result.decision.needs_human || result.decision.intent === "spam" || !result.decision.reply.trim() || refusesFlirting(result.decision.reply);
   const softRefused = refused && (result.decision.intent !== "spam" || greeting) && last?.source === "fan" && !flirty && !needsPerson(last.text) && !asksAboutHer(last.text);
   const instead = closest ?? (greeting ? "hey you \u{1F618} how is your day going?" : "");
+  if (refused && profile.includes(NOT_OFFERED) && !NEEDS_PERSON.test(last?.text ?? "")) return { decision: { ...result.decision, intent: "casual" as const, needs_human: false, handoff_reason: "", reply: SERVICE_NO, summary: "The fan asked for something she does not offer." }, usage: result.usage };
+  if (refused && last?.source === "fan" && ASKS_PRICE.test(last.text) && !needsPerson(last.text) && !SPAMMY.test(last.text)) return { decision: { ...result.decision, intent: "buying" as const, needs_human: true, handoff_reason: "Asked for a price", reply: "" }, usage: result.usage }; // ready to pay: never a stock line
   if (softRefused && instead) return { decision: { ...result.decision, intent: "casual" as const, needs_human: false, handoff_reason: "", reply: instead, summary: closest ? "The writer would not answer; her closest saved answer is the draft." : "The writer handed off a greeting; a light reply is the draft." }, usage: result.usage };
   // Asked twice and still no answer, and nothing of hers fits: a person answers. A stock line would not fit what he wrote.
   if (softRefused) return { decision: { ...result.decision, intent: "casual" as const, needs_human: true, handoff_reason: result.decision.handoff_reason || `${AI_NAME} had no good answer`, reply: "" }, usage: result.usage };
@@ -292,6 +296,8 @@ export type Turn = { from: "fan" | "creator"; text: string };
 
 /** The draft for the last fan message of a made-up chat (a string is a chat of one message). Nothing is saved or sent. */
 const stepNudge = (instruction: string) => `\n\nHer next text has this job: "${instruction.slice(0, 600)}". Write ONLY the text she sends (never repeat these instructions). ONE short text of hers that does this job in her own words: first react in a few words to what the fan just said, then move on. Keep any price or product exactly as the step says; add no new facts.`;
+const NOT_OFFERED = "The fan asks for something she does NOT offer";
+const notOffered = (service: { name: string; offered: boolean } | null) => (service && !service.offered ? `\n\n${NOT_OFFERED} (${service.name}). Tell him kindly, in her voice, that she does not do that, and keep the chat going. Do not hand off and do not name a price for it.` : "");
 const FOLLOW_UP = "\n\nThe fan has not answered for a while. Write ONE short, warm follow-up message that gently brings them back into the chat (no pressure, no new facts, no prices).";
 export async function previewReply(accountId: string, input: string | Turn[], followUp = false, instruction = ""): Promise<Preview> {
   const turns: Turn[] = typeof input === "string" ? [{ from: "fan", text: input }] : input;
@@ -304,6 +310,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   const own = await aiClientFor(account.user_id); // the owner's own Venice key, if they added one in the Jazz tab
   const demo = own ? null : config.demoAi;
   const profile = await writerContext(accountId, message, demo || own?.small ? SMALL_PROFILE : undefined); // the free demo model reads only about 8,000 tokens a minute: a short profile and a short history let two or three drafts fit in it
+  const say = (text: string) => polishReply(text, { username: "preview", lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords });
   const banned = followUp ? null : restrictedTopic(message);
   if (banned) {
     const warn = turns.slice(0, -1).some((t) => t.from === "fan" && restrictedTopic(t.text)) ? null : banned.warning; // one warning, then a person
@@ -312,17 +319,18 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   if (!followUp && asksForFacts(message)) return { reply: "", needsHuman: true, reason: FACT_REASON, intent: "casual", summary: "The fan asks for a promise or a fact only the creator can give.", model: "rule" };
   if (!followUp && notArrived(message)) return { reply: "", needsHuman: true, reason: ARRIVED_REASON, intent: "casual", summary: "The fan did not get what was promised.", model: "rule" };
   if (!followUp && !profile.botAnswer && isBotQuestion(message)) return { reply: "", needsHuman: true, reason: BOT_REASON, intent: "casual", summary: "The fan asks if this is a bot.", model: "rule" };
+  if (!followUp && profile.service?.offered) return { reply: say(SERVICE_HOLD), needsHuman: true, reason: serviceReason(profile.service.name), intent: "buying", summary: "The fan asks for a service the team does.", model: "rule" };
   // the owner's own Venice key if they added one; else the free demo model (Try Jazz only: made-up messages, never real fan chats)
   const client = own ?? (demo ? veniceClient(demo.key, demo.model, { baseUrl: demo.url, jsonObject: true }) : null);
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, NO_KEY);
   let decision: AssistantDecision;
   let usage: Usage;
   try {
-    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : ""), profile.fallback, profile.closest, client));
+    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : notOffered(profile.service)), profile.fallback, profile.closest, client));
   } catch (err) {
     throw new HttpError(502, `The writer is not available: ${err instanceof Error ? err.message.slice(0, 160) : "unknown error"}`);
   }
-  return { reply: polishReply(decision.reply, { username: "preview", lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model };
+  return { reply: say(decision.reply), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model };
 }
 
 // ---- worker: reply jobs and sending
@@ -392,10 +400,15 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     await setFanMode(accountId, fanId, "human", BOT_REASON); // no model call: a person answers this
     return;
   }
+  if (profile.service?.offered) {
+    await setFanMode(accountId, fanId, "human", serviceReason(profile.service.name)); // first: it also drops what still waits
+    await draftOrQueue(account, fan, polishReply(SERVICE_HOLD, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+    return;
+  }
   const known = factsBlock(await factsOf(accountId, fanId)); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
   const set = askedProduct(profile.products, last.text, history.slice(0, -1));
-  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : ""), profile.fallback, profile.closest, client);
+  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service)), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
   await rescore(accountId, fanId);
@@ -481,10 +494,13 @@ export function hitsAvoidWord(text: string, words: string[]): string | null {
   return null;
 }
 
+/** He asked for a service: "I'll get back to you" is the one reply that may follow the hand-off. */
+const holdsForPerson = (fan: Fan | undefined): fan is Fan => fan?.mode === "human" && isServiceReason(fan.handoff_reason);
+
 /** Why a reply or bump nobody approved must not go out now (the reason goes on the draft it becomes), or null when it may. What a person approved skips this. */
 export async function guardAuto(item: OutboxItem, account: Account): Promise<string | null> {
   const fan = await getFan(account.account_id, item.fan_id);
-  const on = item.campaign ? await bumpEnabled(account.account_id) : answers(account, fan) && (await creatorEnabled(account.account_id));
+  const on = item.campaign ? await bumpEnabled(account.account_id) : answers(account, holdsForPerson(fan) ? { ...fan, mode: "assistant" } : fan) && (await creatorEnabled(account.account_id));
   if (!on || (item.campaign ? account.bump_mode : replyMode(account, fan)) !== "auto") return "Auto-send was switched off while this waited.";
   if (account.auto_paused_at) return `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}`;
   return guardText(item, account);
@@ -517,7 +533,11 @@ async function deliver(item: OutboxItem): Promise<void> {
   const account = await getAccount(item.account_id);
   const reject = (why: string) => store.markStatus(item.id, "rejected", why);
   if (!account || !(await getConnection(account.user_id))) return reject("no OFMAPI key connected");
-  if (item.source === "assistant" && item.campaign !== "tip" && (await getFan(item.account_id, item.fan_id))?.mode === "human") return reject("fan handed to human");
+  const fan = await getFan(item.account_id, item.fan_id);
+  if (item.source === "assistant" && item.campaign !== "tip" && fan?.mode === "human") {
+    const hold = !item.campaign && holdsForPerson(fan) && (item.approved_by !== null || (await recentMessages(item.account_id, item.fan_id, 1)).at(-1)?.source === "fan"); // pointless once a person answered him
+    if (!hold) return reject("fan handed to human");
+  }
 
   if (item.source === "assistant" && item.approved_by === null) {
     const why = await guardAuto(item, account); // nobody approved this one: check it once more, now

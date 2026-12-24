@@ -833,6 +833,28 @@ export function asksForFacts(text: string): boolean {
 const CUSTOM_RX = /\b(custom|personali[sz]ed (video|vid|pic|photo)|make (me )?(a|an) (video|vid)|(video|vid) (with|saying) my name|just for me)\b/i;
 export const isCustomRequest = { test: (t: string) => CUSTOM_RX.test(t) };
 
+/** How a fan asks for each of the Bio's "Custom services". Wall posts are not something a fan asks for in a chat. */
+const SERVICE_ASKED: [(typeof SERVICES)[number], string, RegExp][] = [
+  ["Dick rating", "Dick rating", /\b(rate|rating|judge)\b.{0,25}\b(dick|cock|penis|package|size)\b|\b(dick|cock|penis) (rate|rating)s?\b/i],
+  ["Selling custom content (aka customs)", "Custom content", /\b(customs?|personali[sz]ed (video|vid|pic|photo)|make (me )?(a|an) (video|vid)|(video|vid) (with|saying) my name|(video|vid|pics?|photos?|something) just for me)\b/i],
+  ["GFE (sexting for tips)", "GFE", /\b(gfe|girlfriend experience|sexting (session|for tips)|(paid|live) sext(ing)?)\b/i],
+  ["Selling a VIP package", "VIP package", /\bvip (package|access|membership|deal)\b/i],
+  ["Selling physical goods like used underwear, etc", "Physical goods", /^(?!.*\b(pics?|photos?|vids?|videos?|wearing)\b).*(\b(used|worn|dirty|your) (panties|underwear|thong|bra|socks)\b.{0,30}\b(buy|sell|sale|send|ship|mail)|\b(buy|sell|send|ship|mail)\b.{0,25}\b(panties|underwear|thong|socks)\b)/is],
+];
+/**
+ * The service a fan asks for, by the rule on the Bio screen: one that is ticked goes to the team (`offered`), one that is not ticked is politely not available.
+ * Null when he asks for none, when a live product covers it (Jazz sells that itself), or when no service is ticked at all: then the creator has not said.
+ */
+export function askedService(bio: Record<string, unknown>, products: { name: string; tags: string[] }[], text: string): { name: string; offered: boolean } | null {
+  const ticked = Array.isArray(bio.services) ? (bio.services as string[]) : [];
+  const said = text.replace(/[\u2018\u2019]/g, "'");
+  const own = (Array.isArray(bio.other_services) ? (bio.other_services as string[]) : []).find((x) => x.trim().length > 2 && said.toLowerCase().includes(x.trim().toLowerCase()));
+  if (own) return { name: own.trim(), offered: true };
+  const hit = SERVICE_ASKED.find(([, , re]) => re.test(said));
+  if (!hit || !ticked.length || products.some((p) => hit[2].test([p.name, ...p.tags].join(" ")))) return null;
+  return { name: hit[1], offered: ticked.includes(hit[0]) };
+}
+
 // ---- the activity log: "taught Jazz"
 const KIND_WORD: Record<string, string> = { update: "live update", product: "product", bump: "bump message", script: "script", sample: "Train sample", fanlist: "fan list", flow: "flow" };
 /** `added script "Welcome"`: what a person changed in what Jazz knows or sells. The item's own name only, cut short; never a whole message. */

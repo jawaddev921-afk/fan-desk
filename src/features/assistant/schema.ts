@@ -28,6 +28,13 @@ export const violation = (topic: string) => `Potential Terms of Service violatio
 export const notArrived = (text: string) =>
   /\b((have ?n'?t|did ?n'?t|have not|did not|never) (got|get|gotten|receive|received) (it|them|anything|any|the|my|your)\b|(can'?t|cannot|can not) (open|unlock|view) (it|them|this|that|the|my|your)\b|(it'?s|its|it is) (just |only |like )+(a )?text\b|where(('?s| is) (it|my|the (set|video|pics?|photos?))\b| are (they|my|the (pics|photos|videos))\b))/i.test(text.replace(/[\u2018\u2019]/g, "'"));
 
+/** A service the creator ticked in the Bio: he gets one warm line, a person does the rest and names the price. */
+export const SERVICE_HOLD = "mmm I'd love that babe \u{1F608} give me a little bit and I'll get back to you on it";
+/** One she did not tick, when the writer finds no words for it. */
+export const SERVICE_NO = "aww I don't do that one babe \u{1F648} but I'm still all yours, what else are you in the mood for?";
+export const serviceReason = (name: string) => `Asked for a service: ${name}`;
+export const isServiceReason = (reason: string | null) => !!reason?.startsWith(serviceReason(""));
+
 const LABELS: [RegExp, string][] = [
   [/custom|bespoke|personali[sz]ed/i, "Custom request"],
   [/refund|charge ?back|complain|upset|angry/i, "Refund or complaint"],

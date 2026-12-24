@@ -11,7 +11,7 @@ import { getAccount } from "../accounts/queries.ts";
 import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
-import { asksForStory, BUMP_TRIGGERS, bioEmojis, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type Advanced, type BioValues } from "./schema.ts";
+import { asksForStory, BUMP_TRIGGERS, bioEmojis, askedService, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type Advanced, type BioValues } from "./schema.ts";
 import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
 
 // ---- bio, train and flags
@@ -352,7 +352,7 @@ function typicalWords(accountId: string): Promise<number | null> {
   return value;
 }
 
-export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; products: ItemData["product"][]; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null }> {
+export async function writerContext(accountId: string, focus?: string, limits?: { maxExamples?: number; maxChars?: number }): Promise<{ text: string; products: ItemData["product"][]; prices: number[]; botAnswer: boolean; lowercase: boolean; emojis: string[]; maxWords: number; fallback: string; closest: string | null; service: { name: string; offered: boolean } | null }> {
   const [typical, row, updates, products, samples, scripts] = await Promise.all([typicalWords(accountId), q.bioRowOf(accountId), itemsOf(accountId, "update"), itemsOf(accountId, "product"), itemsOf(accountId, "sample"), itemsOf(accountId, "script")]);
   const now = Date.now();
   const live = products.filter((p) => p.live);
@@ -372,6 +372,7 @@ export async function writerContext(accountId: string, focus?: string, limits?: 
     }),
     products: live.map((p) => p.data),
     prices: live.map((p) => p.data.price),
+    service: askedService(row.bio, live.map((p) => p.data), focus ?? ""),
     lowercase: row.bio.capitalization === "Lowercase",
     emojis: bioEmojis(row.bio),
     fallback: closestAnswer(row.train, samples.map((x) => ({ id: x.id, fan: x.data.fan })), focus ?? "") ?? "mm keep going 😏 tell me more",

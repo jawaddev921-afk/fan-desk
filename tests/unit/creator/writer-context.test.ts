@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksAboutHer, asksForStory, buildWriterContext, polishReply } from "../../../src/features/creator/schema.ts";
+import { askedService, asksAboutHer, asksForStory, buildWriterContext, polishReply } from "../../../src/features/creator/schema.ts";
 
 // What a large model is told about the creator: all of her facts, and every taught answer up to a generous cap, so a fan can ask in any words.
 const samples = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, title: `chat ${i + 1}`, fan: [`random thing number ${i + 1} about weather and sports`] }));
@@ -65,4 +65,15 @@ test("a very short first sentence does not swallow the answer after it", () => {
 test("asking for a set, pics or something naughty is a request to buy, not a question about her body or her stories", () => {
   for (const q of ["can you send me you boobs set", "send me something naughty", "show me your boobs", "what color is the set", "im into you", "send me a naughty video"]) assert.ok(!asksAboutHer(q), q);
   for (const q of ["what cup size r u", "whats your favorite color", "what is your naughtiest experience", "what are your kinks"]) assert.ok(asksAboutHer(q), q);
+});
+
+test("which service a fan asks for: ticked, not ticked, covered by a product, or none", () => {
+  const bio = { services: ["Dick rating"], other_services: ["Skype show"] };
+  const ask = (t: string, products: { name: string; tags: string[] }[] = [], b: Record<string, unknown> = bio) => askedService(b, products, t);
+  for (const t of ["can you rate my dick", "Do you do dick ratings?", "rate my big cock pls"]) assert.deepEqual(ask(t), { name: "Dick rating", offered: true }, t);
+  assert.deepEqual(ask("wanna do a skype show"), { name: "Skype show", offered: true });
+  for (const [t, name] of [["do you do customs", "Custom content"], ["make me a video", "Custom content"], ["whats a gfe with you like", "GFE"], ["can i buy your used panties", "Physical goods"]] as const) assert.deepEqual(ask(t), { name, offered: false }, t);
+  for (const t of ["my dick is hard", "how would you rate your day", "send me a pic of your panties", "did you dress up just for me", "hi"]) assert.equal(ask(t), null, t);
+  assert.equal(ask("can you rate my dick", [{ name: "Dick rating", tags: [] }]), null); // Jazz sells it itself
+  assert.equal(ask("do you do customs", [], {}), null); // she has not said
 });
