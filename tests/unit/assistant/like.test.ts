@@ -290,6 +290,28 @@ test("a fan asks for a set she sells: it is attached, locked at its price; one h
   }
 });
 
+test("one draft waits per chat: a newer one takes its place, only a set he asked for is kept", async () => {
+  let n = 9500;
+  const says = async (text: string) => {
+    await event("messages.received", `one${++n}`, { from_user_id: 908, conversation_id: "c", message: { id: n, text, created_at: new Date().toISOString(), user: { id: 908, username: "u908", name: "Lalo" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    return (await db.all<{ text: string }>("SELECT text FROM outbox WHERE account_id = ? AND fan_id = '908' AND status = 'draft' ORDER BY created_at", [A])).map((o) => o.text);
+  };
+  try {
+    reply = "first answer babe";
+    assert.deepEqual(await says("hi there"), ["first answer babe"]);
+    reply = "second answer babe";
+    assert.deepEqual(await says("what are you doing"), ["second answer babe"]);
+    reply = "here is the set babe";
+    assert.deepEqual(await says("can you send me your story set"), ["here is the set babe"]);
+    reply = "still here babe";
+    assert.deepEqual(await says("are you there"), ["here is the set babe", "still here babe"]);
+  } finally {
+    reply = "";
+  }
+});
+
 test("auto-send chosen for a chat is still chosen after a person had it, unless whoever hands it back may not start it", async () => {
   const queries = await import("../../../src/features/inbox/queries.ts");
   const member = (await users.insertUser("mate@example.com", "x")).id;

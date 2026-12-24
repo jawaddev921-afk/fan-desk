@@ -443,7 +443,8 @@ async function draftOrQueue(account: Account, fan: Fan, text: string, settings: 
   const delayMs = auto ? randomWaitMs(settings.autoLimits) : 0; // never an instant reply: a random wait inside the account's limits
   // Shadow mode: a draft in a draft-mode account remembers whether auto-send would have let it go, so the team can see how far Jazz can be trusted before anyone switches auto on.
   const wouldAuto = autoMode ? undefined : !hold && !(await guardText({ account_id: accountId, fan_id: fanId, text }, account));
-  await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto, media: set?.media.map((m) => m.id), price: set?.price });
+  const id = await store.createOutboxItem(accountId, fanId, text, "assistant", auto ? "queued" : "draft", hold ?? pausedWhy, null, { delayMs, decision: auto ? "auto" : "draft", wouldAuto, media: set?.media.map((m) => m.id), price: set?.price });
+  await store.dropOlderDrafts(accountId, fanId, id, !!set);
 }
 
 /** Jazz could not write (no key, no credits, Venice down). The fan still waits for an answer, so a person gets the chat, unless one has it already or the switch went off meanwhile. */

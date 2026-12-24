@@ -92,6 +92,15 @@ export async function dropBumps(accountId: string, fanId: string): Promise<void>
   await db.run("UPDATE outbox SET status = 'rejected', error = 'the fan wrote first', updated_at = ? WHERE account_id = ? AND fan_id = ? AND campaign IS NOT NULL AND status IN ('draft','queued') AND approved_by IS NULL", [Date.now(), accountId, fanId]);
 }
 
+const REPLACED = "a newer draft took its place";
+/** Jazz answered again, from the whole chat: the reply drafts that still wait are out of date. A draft with a set the fan asked for stays, unless the new one brings a set itself. */
+export async function dropOlderDrafts(accountId: string, fanId: string, newId: string, withSet: boolean): Promise<void> {
+  await db.run(
+    `UPDATE outbox SET status = 'rejected', error = '${REPLACED}', updated_at = ? WHERE account_id = ? AND fan_id = ? AND id <> ? AND source = 'assistant' AND campaign IS NULL AND status = 'draft'${withSet ? "" : " AND media IS NULL"}`,
+    [Date.now(), accountId, fanId, newId],
+  );
+}
+
 /** The provider key was removed: nothing for these accounts may be sent any more. */
 export async function cancelAllWork(accountId: string): Promise<void> {
   await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [accountId]);
@@ -280,7 +289,7 @@ export async function shadowCounts(accountId: string, since: number) {
        COUNT(*) FILTER (WHERE would_auto = 1) AS would,
        COUNT(*) FILTER (WHERE would_auto = 1 AND approved_by IS NOT NULL AND draft_text = text) AS same,
        COUNT(*) FILTER (WHERE would_auto = 1 AND approved_by IS NOT NULL AND draft_text <> text) AS edited,
-       COUNT(*) FILTER (WHERE would_auto = 1 AND status = 'rejected') AS rejected,
+       COUNT(*) FILTER (WHERE would_auto = 1 AND status = 'rejected' AND COALESCE(error, '') <> '${REPLACED}') AS rejected,
        COUNT(*) FILTER (WHERE would_auto = 1 AND status = 'draft') AS open
      FROM outbox WHERE account_id = ? AND source = 'assistant' AND would_auto IS NOT NULL AND created_at > ?`,
     [accountId, since],
