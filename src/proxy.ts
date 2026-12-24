@@ -15,13 +15,14 @@ export function proxy(request: NextRequest) {
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const dev = process.env.NODE_ENV === "development";
+  const media = process.env.MEDIA_URL ? ` ${new URL(process.env.MEDIA_URL).origin}` : ""; // the worker sends photos and videos (config.mediaUrl)
   const csp = [
     "default-src 'none'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     dev ? "style-src 'self' 'unsafe-inline'" : `style-src 'self' 'nonce-${nonce}'`, // dev only: Next's devtools overlay uses inline styles
     "connect-src 'self'",
-    "img-src 'self' data:", // fan photos and message media are passed on by our own routes
-    "media-src 'self'", // photos, videos and audio of messages are streamed through our own media route
+    `img-src 'self' data:${media}`, // fan photos and message media are passed on by our own routes
+    `media-src 'self'${media}`, // photos, videos and audio of messages are streamed through our own media route
     "font-src 'self'",
     "base-uri 'none'",
     "form-action 'self'",

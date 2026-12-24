@@ -20,6 +20,10 @@ export const config = {
     const v = process.env.SECURE_COOKIES;
     return v ? v === "true" : this.publicUrl.startsWith("https://");
   },
+  /** The worker's public address (Railway). Set: photos and videos go from the worker straight to the browser, their bytes never pass through Vercel. Unset: the site sends them itself. */
+  get mediaUrl() {
+    return (process.env.MEDIA_URL ?? "").trim().replace(/\/+$/, "");
+  },
   get allowSignup() {
     return process.env.ALLOW_SIGNUP !== "false";
   },

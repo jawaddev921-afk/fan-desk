@@ -27,6 +27,8 @@ import { useInbox } from "../inbox-context.tsx";
 // It mixes the inbox feature (messages) with the assistant feature (drafts, replies), so it lives in the app layer.
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+const IDLE_AFTER_MS = 2 * 60_000;
+
 export const Conversation = memo(function Conversation({ fanId }: { fanId: string }) {
   const { me, account, call, run, refreshMe, setFlash } = useSession();
   const { reload, chats } = useInbox();
@@ -67,16 +69,33 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
 
   const writing = !!detail?.jazzWriting;
   const active = writing || !!detail?.outbox.some((o) => o.status === "queued" || o.status === "sending");
+  const lastId = detail?.messages.at(-1)?.id;
+  const lastBusy = useRef(0); // the last time someone moved or typed here, or a message came in
+  useEffect(() => { lastBusy.current = Date.now(); }, [lastId, active]);
   useEffect(() => {
+    let asked = Date.now();
+    const ask = () => { asked = Date.now(); load().catch(() => {}); };
     const t = setInterval(() => {
-      if (!document.hidden) load().catch(() => {});
-    }, active ? 2000 : 4000); // a reply on its way shows as soon as it is there
-    return () => clearInterval(t);
+      const every = active ? 2000 : Date.now() - lastBusy.current < IDLE_AFTER_MS ? 4000 : 10_000; // a reply on its way shows as soon as it is there; a chat nobody touches asks less often
+      if (!document.hidden && Date.now() - asked >= every - 100) ask();
+    }, 2000);
+    const back = () => {
+      const was = lastBusy.current;
+      lastBusy.current = Date.now();
+      if (!document.hidden && lastBusy.current - was >= IDLE_AFTER_MS) ask(); // back after a while: up to date at once
+    };
+    const signs = ["pointermove", "pointerdown", "keydown", "wheel", "touchstart", "focus"] as const;
+    for (const s of signs) window.addEventListener(s, back, { passive: true });
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      clearInterval(t);
+      for (const s of signs) window.removeEventListener(s, back);
+      document.removeEventListener("visibilitychange", back);
+    };
   }, [load, active]);
 
   const pending = detail?.outbox.filter((o) => ["draft", "unknown", "failed"].includes(o.status)) ?? [];
   const leaving = detail?.outbox.filter((o) => o.source === "assistant" && (o.status === "queued" || o.status === "sending")) ?? []; // written, waiting its few seconds before it goes out
-  const lastId = detail?.messages.at(-1)?.id;
   useEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight; // newest at the bottom, only when something new arrived
@@ -319,7 +338,8 @@ function MediaItem({ item, src }: { item: MediaView; src: string | null }) {
   }
   const url = attempt ? `${src}&retry=${attempt}` : src;
   const onError = () => {
-    if (as === "first" && asVideo) setAs("picture"); // a "video" that is really a picture
+    if (as === "first" && asVideo && attempt === 0) setAttempt(1); // once more, sent by the site itself (`retry`)
+    else if (as === "first" && asVideo) setAs("picture"); // a "video" that is really a picture
     else if (attempt < RETRY_PAUSES.length) window.setTimeout(() => setAttempt((n) => n + 1), RETRY_PAUSES[attempt]); // try again after a pause (an old picture may need a long search in the background)
     else setAs("failed");
   };

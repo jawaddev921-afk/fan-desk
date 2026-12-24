@@ -17,6 +17,7 @@ const { bus } = await import("../../../src/lib/events.ts");
 const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");
 const inbox = await import("../../../src/features/inbox/service.ts");
+const handlers = await import("../../../src/features/inbox/handlers.ts");
 
 after(async () => {
   await fake.stop();
@@ -168,6 +169,32 @@ test("a video goes out in parts of 2 MB at most, also when the browser asks for 
   assert.deepEqual(await get(`bytes=${4 * MB}-`), [206, `bytes ${4 * MB}-${5 * MB - 1}/${5 * MB}`, MB]);
   assert.deepEqual(await get(), [200, null, 5 * MB]);
   await db.run("DELETE FROM messages WHERE id = ?", [id]);
+});
+
+test("with a worker address the site only answers with a signed link; the worker sends the file for that link and refuses a changed or an old one", async () => {
+  const media = [{ id: "clip", type: "video", locked: false, price: 0, url: `${process.env.OFMAPI_BASE_URL}/clip` }];
+  const id = (await db.one<{ id: number }>("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, media) VALUES (?, '1000', 'out', 'human', 'clip', 1, ?::jsonb) RETURNING id", [ACCT, JSON.stringify(media)]))!.id;
+  const owner = (await accounts.getAccount(ACCT))!.user_id;
+  const ask = (extra = "") => handlers.mediaHandler({ req: new Request("http://site/"), url: new URL(`http://site/?message=${id}&media=clip${extra}`), params: { accountId: ACCT }, user: { id: owner } } as any) as Promise<Response>;
+  assert.equal((await ask()).status, 200); // no worker: the site sends it
+  process.env.MEDIA_URL = "https://worker.example";
+  try {
+    const link = await ask();
+    assert.equal(link.status, 302);
+    const url = new URL(link.headers.get("location")!);
+    assert.equal(url.origin, "https://worker.example");
+    const part = await handlers.serveSignedFile(url, "bytes=0-99");
+    assert.deepEqual([part.status, (await part.arrayBuffer()).byteLength], [206, 100]);
+    await assert.rejects(handlers.serveSignedFile(new URL(url.href.replace(`message=${id}`, `message=${id + 1}`)), null), /not valid/);
+    await assert.rejects(handlers.serveSignedFile(new URL(url.href.replace(/&sig=.*/, "")), null), /not valid/);
+    const now = Date.now;
+    Date.now = () => now() + 25 * 60 * 60_000;
+    try { await assert.rejects(handlers.serveSignedFile(url, null), /not valid/); } finally { Date.now = now; }
+    assert.equal((await ask("&retry=1")).status, 200); // the worker failed: the site sends it
+  } finally {
+    delete process.env.MEDIA_URL;
+    await db.run("DELETE FROM messages WHERE id = ?", [id]);
+  }
 });
 
 test("locked media, unknown media and another account's message give nothing", async () => {

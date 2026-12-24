@@ -3,10 +3,12 @@ import "server-only";
 import { z } from "zod";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { shrink } from "../../lib/image.ts";
+import { config } from "../../lib/config.ts";
+import { hmacHex, safeEqual } from "../../lib/crypto.ts";
 import { takesChats, type TeamPermission } from "../accounts/types.ts";
 import { assertOwnChat, ownChatsOnly, requireAccountAccess, verifyWebhook } from "../accounts/service.ts";
 import { addFact, holderOfMessage, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting } from "./queries.ts";
-import { membersOf } from "../accounts/queries.ts";
+import { getAccount, membersOf, type Account } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
 import { fetchMedia, handBack, handleWebhook, handoffSummary, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
@@ -62,7 +64,11 @@ const noPhoto = () => new Response(null, { status: 204, headers: { "Cache-Contro
  */
 export const avatarHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx);
-  const fan = await getFan(account.account_id, requireFanId(ctx.url.searchParams.get("fan") ?? undefined));
+  const fan = requireFanId(ctx.url.searchParams.get("fan") ?? undefined);
+  return fromWorker(ctx.url, { kind: "avatar", account: account.account_id, fan }) ?? avatarFile(account.account_id, fan);
+};
+async function avatarFile(accountId: string, fanId: string): Promise<Response> {
+  const fan = await getFan(accountId, fanId);
   if (!fan || !isAvatarUrl(fan.avatar_url)) throw new HttpError(404, "Not found");
   let res: Response;
   try {
@@ -72,7 +78,7 @@ export const avatarHandler: Handler = async (ctx) => {
   }
   if (!res.ok || !res.body || !(res.headers.get("content-type") ?? "").startsWith("image/")) return noPhoto();
   return new Response(res.body, { headers: { "Content-Type": res.headers.get("content-type")!, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" } });
-};
+}
 
 /** Called when a chat is opened: reads that one chat again (new messages, fresh media links). Does nothing if it was refreshed a moment ago. */
 export const refreshFanHandler: Handler = async (ctx) => {
@@ -87,13 +93,38 @@ export const mediaHandler: Handler = async (ctx) => {
   const mediaId = ctx.url.searchParams.get("media") ?? "";
   if (!Number.isInteger(messageId) || !mediaId) throw new HttpError(404, "Not found");
   await assertOwnChat(ctx.user.id, await holderOfMessage(account.account_id, messageId));
-  const res = await fetchMedia(account, messageId, mediaId, ctx.req.headers.get("range"));
+  return fromWorker(ctx.url, { kind: "media", account: account.account_id, message: String(messageId), media: mediaId, ...(ctx.url.searchParams.has("blurred") && { blurred: "1" }) }) ?? mediaFile(account, messageId, mediaId, ctx.req.headers.get("range"));
+};
+async function mediaFile(account: Account, messageId: number, mediaId: string, range: string | null): Promise<Response> {
+  const res = await fetchMedia(account, messageId, mediaId, range);
   if (!res?.body) throw new HttpError(404, "Media not available");
   const type = res.headers.get("content-type") ?? "";
   if (!/^(image|video|audio)\//.test(type)) throw new HttpError(415, "Not a media file");
   const part = res.status === 206 ? res.headers.get("content-range") : null; // a part of a video
   return new Response(res.body, { status: part ? 206 : 200, headers: { "Content-Type": type, "Cache-Control": "private, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff", ...(part && { "Content-Range": part, "Accept-Ranges": "bytes" }) } });
-};
+}
+
+// ---- photos and videos from the worker: the site checks who asks and answers with a signed address, the worker sends the file. Data costs a tenth there.
+const LINK_WINDOW_MS = 12 * 60 * 60_000;
+const signature = (query: string) => hmacHex(config.appSecret, `media-link:${query}`);
+
+/** A redirect to the worker, or null when the site must send the file itself: no worker address, or the page is trying again because the first try failed. */
+function fromWorker(asked: URL, what: Record<string, string>): Response | null {
+  if (!config.mediaUrl || asked.searchParams.has("retry")) return null;
+  const until = (Math.floor(Date.now() / LINK_WINDOW_MS) + 2) * LINK_WINDOW_MS; // the same address for 12 hours, so the browser's own copy is used again; it works for 24 at most
+  const query = new URLSearchParams({ ...what, until: String(until) }).toString();
+  return new Response(null, { status: 302, headers: { Location: `${config.mediaUrl}/file?${query}&sig=${signature(query)}`, "Cache-Control": "private, max-age=3600" } });
+}
+
+/** What the worker answers for an address made by `fromWorker`. There is no login here: only the signature counts, and every part of the address is signed. */
+export async function serveSignedFile(url: URL, range: string | null): Promise<Response> {
+  const [query = "", sig = ""] = url.search.slice(1).split("&sig=");
+  const q = new URLSearchParams(query);
+  if (!safeEqual(sig, signature(query)) || !(Number(q.get("until")) > Date.now())) throw new HttpError(403, "This link is not valid any more.");
+  const account = await getAccount(q.get("account") ?? "");
+  if (!account) throw new HttpError(404, "Not found");
+  return q.get("kind") === "avatar" ? avatarFile(account.account_id, q.get("fan") ?? "") : mediaFile(account, Number(q.get("message")), q.get("media") ?? "", range);
+}
 
 // ---- who answers this fan: the AI or a person
 export const takeoverHandler: Handler = async (ctx) => {
