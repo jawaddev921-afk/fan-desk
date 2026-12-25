@@ -833,6 +833,11 @@ export function asksForFacts(text: string): boolean {
 const CUSTOM_RX = /\b(custom|personali[sz]ed (video|vid|pic|photo)|make (me )?(a|an) (video|vid)|(video|vid) (with|saying) my name|just for me)\b/i;
 export const isCustomRequest = { test: (t: string) => CUSTOM_RX.test(t) };
 
+/** What starts a script from a fan's message: one of its keywords, or him asking for something to buy (a custom request is a person's). Used by the simulator and by real chats. */
+export const keywordHit = (keywords: string[] | undefined, text: string) => (keywords ?? []).some((k) => k.trim() && text.toLowerCase().includes(k.trim().toLowerCase()));
+export const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|content|bundle|menu)\b/i;
+export const asksForContent = (text: string) => BUYING.test(text) && !isCustomRequest.test(text);
+
 /** How a fan asks for each of the Bio's "Custom services". Wall posts are not something a fan asks for in a chat. */
 const SERVICE_ASKED: [(typeof SERVICES)[number], string, RegExp][] = [
   ["Dick rating", "Dick rating", /\b(rate|rating|judge)\b.{0,25}\b(dick|cock|penis|package|size)\b|\b(dick|cock|penis) (rate|rating)s?\b/i],

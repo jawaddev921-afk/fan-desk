@@ -1,0 +1,173 @@
+// A creator's script in a real chat: its steps go out one by one, word for word, without the AI where the step says so.
+import assert from "node:assert/strict";
+import { after, beforeEach, test } from "node:test";
+import { startFakeOfmapi } from "../../support/fakeofmapi.ts";
+import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
+
+const pg = await startTestDb();
+const sends: { text: string; price?: number; media: number }[] = [];
+let reply = ""; // what the model writes; empty = its limit is used up
+let calls = 0;
+const fake = await startFakeOfmapi([], 3, (req, url, json) => {
+  if (url.pathname.endsWith("/chat/completions")) {
+    calls++;
+    return reply ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
+  }
+  if (req.method === "GET" && /\/conversations\/777$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
+  if (req.method !== "POST" || !/\/conversations\/777\/messages$/.test(url.pathname)) return false;
+  let raw = "";
+  req.on("data", (c) => (raw += c)).on("end", () => {
+    const b = JSON.parse(raw);
+    json(200, { id: 5000 + sends.push({ text: b.text, price: b.price, media: b.media?.length ?? 0 }) });
+  });
+  return true;
+});
+process.env.DATABASE_URL = pg.url;
+process.env.OFMAPI_BASE_URL = fake.base;
+process.env.VENICE_BASE_URL = fake.base;
+delete process.env.AI_PROVIDER;
+process.env.DB_POOL_MAX = "1";
+process.env.APP_SECRET ||= "ab".repeat(32);
+const { db } = await import("../../../src/lib/db.ts");
+const { encrypt } = await import("../../../src/lib/crypto.ts");
+const users = await import("../../../src/features/auth/queries.ts");
+const accounts = await import("../../../src/features/accounts/queries.ts");
+const { defaultSettings } = await import("../../../src/features/accounts/schema.ts");
+const creator = await import("../../../src/features/creator/service.ts");
+const inboxQ = await import("../../../src/features/inbox/queries.ts");
+const store = await import("../../../src/features/assistant/queries.ts");
+const { runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
+startAssistant({ loop: false });
+after(async () => {
+  await fake.stop();
+  await closeAppPool();
+  await pg.stop();
+});
+
+const user = await users.insertUser("script@example.com", "x");
+await accounts.insertConnection(user.id, { keyEnc: encrypt("ofmapi_test_key_000000000000"), last4: "0000", teamName: null, teamSlug: null, credits: null, webhookToken: "t".repeat(24), webhookSecretEnc: encrypt("s") });
+await accounts.saveAiKey(user.id, encrypt("venice_test_key"), "0000", null);
+const A = "acct_script";
+await accounts.insertAccount(A, user.id, "script", "Script", "{}");
+await creator.updateFlags(user.id, A, { enabled: true });
+const product = async (name: string, price: number, media: string, progression: number) => {
+  await creator.createItem(A, "product", true, { name, price, description: "", tags: [], progression, bundle: false, media: [{ id: media, type: "photo" }] });
+  return (await creator.itemsOf(A, "product")).at(-1)!.id;
+};
+const small = await product("Stories set", 9.99, "11", 1);
+await product("Boobs set", 14.99, "22", 2);
+const STEPS = ["I get it babe, no pressure at all 💕", "this one is a smaller set if you want to start there", "or I can save the full one for you until payday 😘"];
+await creator.createItem(A, "script", true, { name: "Price objection", trigger: "too expensive", startsOn: "keywords", keywords: ["too expensive"], steps: STEPS, stepOptions: [{ mode: "exact" }, { mode: "rewrite", productId: small, afterReply: false, waitMinutes: 1 }, { mode: "rewrite" }], exitOn: true, exitLimit: 2, expiresHours: 24 });
+await creator.createItem(A, "script", true, { name: "Content", trigger: "asks for content", startsOn: "content", steps: ["offer what fits"], stepOptions: [{ mode: "rewrite", productId: 0 }] });
+
+let n = 0;
+const at = () => Date.now() + ++n; // every message a moment after the last
+const says = async (text: string) => {
+  await inboxQ.addMessage(A, "777", "in", "fan", text, { ofId: `in${n}`, createdAt: at() });
+  await store.scheduleReply(A, "777", 0);
+};
+const tick = async () => { await runWorkerTick(); await runWorkerTick(); };
+/** One minute passes for the script. */
+const minute = async () => {
+  await db.run("UPDATE outbox SET updated_at = updated_at - 61000 WHERE account_id = ?", [A]);
+  await db.run("UPDATE script_runs SET run_at = 1 WHERE run_at IS NOT NULL");
+  await tick();
+};
+const drafts = () => db.all<{ id: string; text: string }>("SELECT id, text FROM outbox WHERE account_id = ? AND status = 'draft'", [A]);
+beforeEach(async () => {
+  for (const t of ["outbox", "script_runs", "reply_jobs", "messages", "fans"]) await db.run(`DELETE FROM ${t}`);
+  await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '777', 'u777', 'Sam')", [A]);
+  sends.length = 0; calls = 0; reply = "";
+  await accounts.saveSettings(A, JSON.stringify({ ...defaultSettings("Script"), autoLimits: { delayMinSec: 0, delayMaxSec: 0, perDay: 200, perFanPerHour: 20 } }), true, "auto");
+});
+
+test("the steps go out one by one: the first word for word without the AI, the second a minute later with its set, the third after his answer", async () => {
+  await says("too expensive");
+  await tick();
+  assert.deepEqual(sends, [{ text: STEPS[0], price: undefined, media: 0 }]);
+  assert.equal(calls, 0);
+  await tick();
+  assert.equal(sends.length, 1, "the second step waits for its minute");
+
+  await minute(); // the AI's limit is used up: the set still goes out, with a plain line
+  assert.equal(sends.length, 2);
+  assert.deepEqual([sends[1]!.price, sends[1]!.media], [9.99, 1]);
+  assert.match(sends[1]!.text, /Stories set for \$9\.99/);
+  await minute();
+  assert.equal(sends.length, 2, "the third step waits for the fan");
+
+  reply = "I'll keep it for you till payday then 😘";
+  await says("hmm maybe later");
+  await tick();
+  assert.equal(sends[2]!.text, reply);
+  assert.equal((await store.scriptRun(A, "777"))!.done, true);
+
+  await says("too expensive"); // again: from the first step, and the repeat check lets her own words through
+  await tick();
+  assert.equal(sends[3]!.text, STEPS[0]);
+});
+
+test("a price question, a named set and a serious message do not get a script step", async () => {
+  await says("too expensive");
+  await tick();
+  await minute();
+  reply = "it's $9.99 babe, want it?";
+  await says("how much is it?");
+  await tick();
+  assert.equal(sends[2]!.text, reply);
+  assert.equal((await store.scriptRun(A, "777"))!.step, 2, "the script waits at its step");
+
+  reply = "here is my Boobs set for you, $14.99 😘";
+  await says("send me your boobs set");
+  await tick();
+  assert.equal(sends[3]!.price, 14.99);
+  assert.equal(await store.scriptRun(A, "777"), undefined);
+
+  await says("too expensive");
+  await tick();
+  await minute();
+  const before = sends.length;
+  reply = "";
+  await says("I want a refund");
+  await tick();
+  assert.equal(sends.length, before);
+  assert.equal(await store.scriptRun(A, "777"), undefined);
+});
+
+test("on Draft each step waits for a person, and the next one is made only after it was sent", async () => {
+  await accounts.setSendModes(A, "draft", "draft");
+  await says("too expensive");
+  await tick();
+  const [first] = await drafts();
+  assert.equal(first!.text, STEPS[0]);
+  await minute();
+  assert.deepEqual((await drafts()).map((d) => d.id), [first!.id]);
+  await store.approveDraft(first!.id, null, user.id);
+  await tick();
+  assert.equal(sends.length, 1);
+  await minute();
+  assert.match((await drafts())[0]!.text, /Stories set/);
+  assert.equal(sends.length, 1);
+});
+
+test("a person taking the chat ends the script; a set he already bought is not offered again", async () => {
+  await says("too expensive");
+  await tick();
+  await inboxQ.setFanMode(A, "777", "human", "taken over from dashboard");
+  assert.equal(await store.scriptRun(A, "777"), undefined);
+  await minute();
+  assert.equal(sends.length, 1);
+
+  await inboxQ.setFanMode(A, "777", "assistant", null);
+  await inboxQ.addMessage(A, "777", "out", "human", "set", { ofId: "b1", createdAt: at(), price: 9.99, opened: true, media: [{ id: "11", type: "photo", url: "", locked: false, price: 0 }] });
+  await says("too expensive");
+  await tick();
+  await minute();
+  assert.equal(sends.length, 2, "only the first step again");
+});
+
+test("asking for content starts the content script with the set that fits", async () => {
+  await says("got any pics?");
+  await tick();
+  assert.deepEqual([sends[0]!.price, sends[0]!.media], [9.99, 1]);
+});

@@ -363,7 +363,7 @@ export async function writerContext(accountId: string, focus?: string, limits?: 
       customSamples: samples.map((x) => ({ id: x.id, title: x.data.title, fan: x.data.fan })),
       updates: updates.filter((u) => u.live && u.data.endsAt > now).map((u) => u.data.content),
       products: live.map((p) => p.data),
-      scripts: scripts.filter((x) => x.live && ["jazz", "keywords"].includes(x.data.startsOn ?? "jazz")).map((x) => x.data), // event scripts start on their event; keyword ones are also a hint for the writer
+      scripts: scripts.filter((x) => x.live && (x.data.startsOn ?? "jazz") === "jazz").map((x) => x.data), // the others are sent step by step (runScript in assistant): as a hint too, the writer mixes their steps up
       focus,
       typicalWords: typical ?? undefined,
       // a small local model reads about 35 tokens a second on a CPU: a shorter profile is the difference between 15 and 60 seconds

@@ -2,7 +2,7 @@
 // run against ONE made-up fan on a virtual clock. It is pure: nothing is saved and nothing is sent to anyone. The browser keeps the
 // state, asks the writer (the AI) for the texts the engine cannot make, and hands the answers back. The same rules can later run
 // against real fans; for now they only run here.
-import { asksForFacts, isCustomRequest, flowKids, fanTurnsSince, isBotQuestion, type Advanced, type FlowNode, type Targeting } from "../schema.ts";
+import { asksForContent, asksForFacts, BUYING, isCustomRequest, keywordHit, flowKids, fanTurnsSince, isBotQuestion, type Advanced, type FlowNode, type Targeting } from "../schema.ts";
 import type { Item } from "../types.ts";
 
 export type SimConfig = { creator: string; enabled: boolean; handleChats: boolean; bumpOn: boolean; adv: Advanced; targeting: Targeting; bumps: Item<"bump">[]; flows: Item<"flow">[]; scripts?: Item<"script">[]; products: Item<"product">[]; lists: Item<"fanlist">[] };
@@ -49,9 +49,6 @@ function endScripts(s: Sim, why: string) {
 }
 // A fan asking for something made just for them is a custom request: the creator has to confirm it, so it is never left to the model.
 const CUSTOM = isCustomRequest;
-/** A fan asking for something to buy: content, a set, a video, pics, a price. A custom request is not one of these (a person answers that). */
-const asksForContent = (text: string) => BUYING.test(text) && !CUSTOM.test(text);
-const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|content|bundle|menu)\b/i;
 
 /** The tags the platform puts on a fan by itself (Hot Buyer: bought in the last 48 hours; New Subscriber: the last 7 days; ...) plus the ones set by hand or by a flow. */
 export function fanTags(s: Sim): string[] {
@@ -189,7 +186,6 @@ function startBump(s: Sim, cfg: SimConfig, trigger: string) {
 // A script whose start comes while a person has the chat (money moved, escalation) offers its first step as a draft for that person.
 type ScriptStart = NonNullable<Item<"script">["data"]["startsOn"]>;
 const activeScript = (s: Sim) => (s.scriptRuns ?? []).find((r) => !r.done);
-const keywordHit = (keywords: string[] | undefined, text: string) => (keywords ?? []).some((k) => k.trim() && text.toLowerCase().includes(k.trim().toLowerCase()));
 function startScripts(s: Sim, cfg: SimConfig, on: ScriptStart, text = ""): boolean {
   if (!cfg.enabled || !cfg.handleChats) return false;
   const fits = (cfg.scripts ?? []).filter((x) => x.live && x.data.startsOn === on && x.data.steps.length && (on !== "keywords" || keywordHit(x.data.keywords, text)));

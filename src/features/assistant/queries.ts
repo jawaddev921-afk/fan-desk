@@ -78,8 +78,29 @@ export async function delayReplyIfPending(accountId: string, fanId: string, dela
   await db.run("UPDATE reply_jobs SET run_at = ? WHERE account_id = ? AND fan_id = ?", [Date.now() + delayMs, accountId, fanId]);
 }
 
-/** The fan went to a human: forget the pending reply and reject the AI's unsent drafts. */
+// ---- scripts: where each chat is in one
+export type ScriptRun = { account_id: string; fan_id: string; script_id: number; step: number; run_at: number | null; outbox_id: string | null; last_at: number; unpaid: number; done: boolean };
+
+export const scriptRun = (accountId: string, fanId: string) => db.one<ScriptRun>("SELECT * FROM script_runs WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
+export const saveScriptRun = (r: ScriptRun) =>
+  db.run(
+    `INSERT INTO script_runs (account_id, fan_id, script_id, step, run_at, outbox_id, last_at, unpaid, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (account_id, fan_id) DO UPDATE SET script_id = excluded.script_id, step = excluded.step, run_at = excluded.run_at, outbox_id = excluded.outbox_id, last_at = excluded.last_at, unpaid = excluded.unpaid, done = excluded.done`,
+    [r.account_id, r.fan_id, r.script_id, r.step, r.run_at, r.outbox_id, r.last_at, r.unpaid, r.done],
+  );
+export const endScript = (accountId: string, fanId: string) => db.run("DELETE FROM script_runs WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
+export const scriptStepAt = (accountId: string, fanId: string, at: number) => db.run("UPDATE script_runs SET run_at = ? WHERE account_id = ? AND fan_id = ?", [at, accountId, fanId]);
+/** Claims the timed steps that are due: they move on a few minutes, so two workers never take the same one and a worker that dies loses none. */
+export const dueScriptRuns = () =>
+  db.all<ScriptRun>(
+    `UPDATE script_runs SET run_at = ? WHERE (account_id, fan_id) IN (SELECT account_id, fan_id FROM script_runs WHERE run_at <= ? AND NOT done ORDER BY run_at LIMIT 4 FOR UPDATE SKIP LOCKED) RETURNING *`,
+    [Date.now() + 5 * 60_000, Date.now()],
+  );
+export const isScriptStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ?", [outboxId]));
+
+/** The fan went to a human: forget the pending reply and the running script, and reject the AI's unsent drafts. */
 export async function cancelAssistantWork(accountId: string, fanId: string): Promise<void> {
+  await endScript(accountId, fanId);
   await db.run("DELETE FROM reply_jobs WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
   await db.run(
     "UPDATE outbox SET status = 'rejected', error = 'fan handed to human', updated_at = ? WHERE account_id = ? AND fan_id = ? AND source = 'assistant' AND status IN ('draft','queued')",
@@ -103,6 +124,7 @@ export async function dropOlderDrafts(accountId: string, fanId: string, newId: s
 
 /** The provider key was removed: nothing for these accounts may be sent any more. */
 export async function cancelAllWork(accountId: string): Promise<void> {
+  await db.run("DELETE FROM script_runs WHERE account_id = ?", [accountId]);
   await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [accountId]);
   await db.run("UPDATE outbox SET status = 'rejected', error = 'key removed', updated_at = ? WHERE account_id = ? AND status IN ('draft','queued')", [Date.now(), accountId]);
 }
