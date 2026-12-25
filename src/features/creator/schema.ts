@@ -838,6 +838,20 @@ export const keywordHit = (keywords: string[] | undefined, text: string) => (key
 export const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|content|bundle|menu)\b/i;
 export const asksForContent = (text: string) => BUYING.test(text) && !isCustomRequest.test(text);
 
+const PLAIN_ASK = new Set(nameWords("a an the and or of on in with for to from at by is are was do does did have has had got get getting give send sent sending show showing see seen look looking want wanna wants need like love would could can may will let lets know tell ask buy buying bought purchase sell selling sale much many how what whats which when where who why there here any some something anything else more other another new latest newest today tonight now later again also just only still really please pls plz thanks thank babe baby bby hey hello hun honey sexy hot hottest naughty spicy nice good great best beautiful gorgeous cute amazing favorite favourite dirty nude nudes you your yours youre u ur me my mine myself i im id ive it its that this these those them one ones all available cost costs price prices priced pic pics picture pictures photo photos video videos vid vids clip clips content media stuff set sets bundle bundles menu ppv unlock exclusive full long short free cheap about yes yeah yep ok okay so then if but not no dont wow omg lol haha"));
+/** What in particular he asks for ("got any pics in heels?" = heel); empty for a plain "got any pics?". A word we do not know counts as particular: then no wrong set goes out, Jazz answers. */
+export const askedKind = (text: string): string[] => (asksForContent(text) ? [...new Set(nameWords(text.replace(/['\u2019]/g, "")))].filter((w) => w.length > 2 && !/^\d+$/.test(w) && !PLAIN_ASK.has(w)) : []);
+type Described = { name: string; tags: string[]; description: string };
+/** The set's name, tags or description say every one of these words. */
+export const fitsAsk = (p: Described, kind: string[]) => { const has = new Set(nameWords(`${p.name} ${p.tags.join(" ")} ${p.description}`)); return kind.every((w) => has.has(w)); };
+export const fittingSet = <T extends Described>(products: T[], text: string): T | null => { const kind = askedKind(text); return kind.length ? (products.find((p) => fitsAsk(p, kind)) ?? null) : null; };
+
+type Version = { id: number; data: { versionOf?: number; gapDays?: number } };
+const familyOf = (s: Version) => s.data.versionOf ?? s.id;
+/** A next version of a script ("Too expensive 2") waits some days after the fan's last step of any other version. */
+export const versionWaits = (s: Version, scripts: Version[], taken: ReadonlyMap<number, number>, now: number): boolean =>
+  scripts.concat({ id: familyOf(s), data: {} }).some((x) => x.id !== s.id && familyOf(x) === familyOf(s) && now - (taken.get(x.id) ?? 0) < (s.data.gapDays ?? 7) * 86_400_000);
+
 /** How a fan asks for each of the Bio's "Custom services". Wall posts are not something a fan asks for in a chat. */
 const SERVICE_ASKED: [(typeof SERVICES)[number], string, RegExp][] = [
   ["Dick rating", "Dick rating", /\b(rate|rating|judge)\b.{0,25}\b(dick|cock|penis|package|size)\b|\b(dick|cock|penis) (rate|rating)s?\b/i],

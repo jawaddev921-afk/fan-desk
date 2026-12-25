@@ -96,6 +96,16 @@ export const dueScriptRuns = () =>
     `UPDATE script_runs SET run_at = ? WHERE (account_id, fan_id) IN (SELECT account_id, fan_id FROM script_runs WHERE run_at <= ? AND NOT done ORDER BY run_at LIMIT 4 FOR UPDATE SKIP LOCKED) RETURNING *`,
     [Date.now() + 5 * 60_000, Date.now()],
   );
+/** The scripts this fan has been through, with the time of the last step. */
+export const scriptsTaken = async (accountId: string, fanId: string) =>
+  new Map((await db.all<{ script_id: number; at: number }>("SELECT script_id, at FROM script_taken WHERE account_id = ? AND fan_id = ?", [accountId, fanId])).map((r) => [r.script_id, r.at]));
+export const takeScript = (accountId: string, fanId: string, scriptId: number) =>
+  db.run("INSERT INTO script_taken (account_id, fan_id, script_id, at) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, fan_id, script_id) DO UPDATE SET at = excluded.at", [accountId, fanId, scriptId, Date.now()]);
+/** Every script may reach this fan again (to try one out twice on a test chat). */
+export async function resetScripts(accountId: string, fanId: string): Promise<void> {
+  await endScript(accountId, fanId);
+  await db.run("DELETE FROM script_taken WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
+}
 export const isScriptStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ?", [outboxId]));
 
 /** The fan went to a human: forget the pending reply and the running script, and reject the AI's unsent drafts. */

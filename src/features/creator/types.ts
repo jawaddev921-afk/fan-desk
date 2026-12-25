@@ -10,7 +10,7 @@ type Media = { id: string; type: string; free?: boolean };
 export type ItemData = {
   product: { name: string; price: number; description: string; tags: string[]; progression: number; bundle: boolean; media: Media[] };
   bump: { message: string; price: number; trigger: string; media: Media[]; onlyLists: number[]; neverLists: number[] };
-  script: { name: string; trigger: string; steps: string[]; expiresHours?: number; exitOn?: boolean; exitLimit?: number; startsOn?: ScriptStart; keywords?: string[]; stepOptions?: ScriptStep[] };
+  script: { name: string; trigger: string; steps: string[]; expiresHours?: number; exitOn?: boolean; exitLimit?: number; startsOn?: ScriptStart; keywords?: string[]; stepOptions?: ScriptStep[]; /** a next version of that script (the first one's id), for a fan who has been through it */ versionOf?: number; /** days after the version before; 7 when empty */ gapDays?: number };
   flow: Flow;
   update: { content: string; endsAt: number; startsAt?: number; auto?: boolean };
   sample: { category: string; title: string; fan: string[] };

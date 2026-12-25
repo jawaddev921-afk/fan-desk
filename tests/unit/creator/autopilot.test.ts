@@ -552,3 +552,15 @@ test("a test fan is never muted as a flood, however many times he says the same 
   const r = advance(s, c, 2 * MIN);
   assert.ok(r.ask && !r.sim.muted);
 });
+
+test("the simulator starts a script by the fan's words once, and not for a set she does not sell", () => {
+  const prod = { id: 1, live: true, data: { name: "Gym set", price: 14, description: "", tags: ["gym"], progression: 1, bundle: false, media: [] } } as never;
+  const c = cfg({ bumps: [], products: [prod], scripts: [script(70, { startsOn: "content", steps: ["here you go"], stepOptions: [{ productId: 0 }] })] });
+  const log = (x: { entries: { text: string }[] }) => x.entries.map((e) => e.text).join(" | ");
+  let sim = advance(fire(fan(), c, { t: "message", text: "do you have a feet video?" }), c, 5 * MIN).sim;
+  assert.match(log(sim), /no set fits "feet"/);
+  sim = advance(fire(fan(), c, { t: "message", text: "any gym pics?" }), c, 5 * MIN).sim;
+  assert.match(log(sim), /Script "S70" started/);
+  sim = advance(fire(sim, c, { t: "message", text: "got any pics?" }), c, 5 * MIN).sim;
+  assert.match(log(sim), /has been through it/);
+});

@@ -11,6 +11,7 @@ import type { Item, ItemData, ScriptStart, ScriptStep } from "../types.ts";
 import { useItems } from "./useItems.tsx";
 
 type Script = ItemData["script"];
+const family = (s: Item<"script">) => s.data.versionOf ?? s.id;
 type Draft = { id: number | null; live: boolean; data: Script };
 const blank = (): Draft => ({ id: null, live: false, data: { name: "", trigger: "", steps: [], expiresHours: 6, exitOn: true, exitLimit: 2 } });
 const TEMPLATE = ["Greet the fan warmly and ask how their day is going.", "Tease something she is selling and ask what they would like to see.", "Offer the matching product with its price."];
@@ -19,7 +20,7 @@ const Row = ({ icon, title, hint, children }: { icon: ReactNode; title: string; 
   <div className="script-row"><div className="script-label"><b>{icon} {title}</b>{hint && <p className="muted">{hint}</p>}</div><div className="script-control">{children}</div></div>
 );
 
-/** "Script Editor": when a script starts, when it ends, and the steps Jazz follows. Saved here; nothing runs it yet. */
+/** "Script Editor": when a script starts, when it ends, and the steps Jazz follows. */
 const STARTS: { value: ScriptStart; label: string }[] = [
   { value: "jazz", label: "Jazz decides from the trigger text" },
   { value: "content", label: "The fan asks for content (a set, a video, pics, a price)" },
@@ -63,6 +64,7 @@ function ScriptEditor({ draft, creator, products, onSave, onClose }: { draft: Dr
         <Select ariaLabel="Starts by itself" value={d.startsOn ?? "jazz"} options={STARTS.map((x) => ({ value: x.value, label: x.label }))} onChange={(v) => set({ startsOn: v as ScriptStart })} />
         {d.startsOn === "keywords" && <input aria-label="Keywords" placeholder="Keywords, comma separated: e.g. too expensive, discount, cheaper" value={kwText} onChange={(e) => setKwText(e.target.value)} />}
       </Row>
+      {d.versionOf !== undefined && <Row icon={<HourglassIcon />} title="Wait After the Version Before" hint="This is a next version: a fan who went through the one before gets it only after this many days."><span className="num-field"><input type="number" min={1} max={365} aria-label="Days after the version before" value={d.gapDays ?? 7} onChange={(e) => set({ gapDays: Math.min(365, Math.max(1, Math.round(Number(e.target.value)))) })} /><span className="muted">days</span></span></Row>}
       <Row icon={<HourglassIcon />} title="Expiration Time" hint="If the fan disappears for longer than this time, the script will expire and Jazz will switch back to her default mode."><span className="num-field"><input type="number" min={0} step="0.5" aria-label="Expiration time" value={d.expiresHours ?? 6} onChange={(e) => set({ expiresHours: Math.max(0, Number(e.target.value)) })} /><span className="muted">hours</span></span></Row>
       <Row icon={<SparkIcon />} title="Exit Rules" hint="The script will exit when it reaches its expiration time or the fan appears disinterested.">
         <div className="card rule-card">
@@ -108,8 +110,20 @@ export function ScriptsTab({ accountId, creator, changed }: { accountId: string;
   const [draft, setDraft] = useState<Draft | null>(null);
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (items ?? []).filter((s) => !q || s.data.name.toLowerCase().includes(q));
+    return (items ?? []).filter((s) => !q || s.data.name.toLowerCase().includes(q)).sort((a, b) => family(a) - family(b) || a.id - b.id); // the versions of a script stand under it
   }, [items, search]);
+  /** A copy to edit, switched off: for a fan who has been through this one and says the same again. */
+  const nextVersion = (s: Item<"script">) => {
+    const same = (items ?? []).filter((x) => family(x) === family(s));
+    const name = s.data.name.replace(/ \d+$/, "").slice(0, 76);
+    return save(null, false, { ...s.data, name: `${name} ${same.length + 1}`, versionOf: family(s), gapDays: s.data.gapDays ?? 7 });
+  };
+  const setLive = async (s: Item<"script">, live: boolean) => {
+    const sets = new Set((s.data.stepOptions ?? []).map((o) => o.productId).filter(Boolean));
+    const twin = live ? (items ?? []).find((x) => x.id !== s.id && family(x) === family(s) && x.data.stepOptions?.some((o) => sets.has(o.productId))) : undefined;
+    if (twin && !(await confirm(`"${twin.data.name}" offers the same set. The fan would get the same offer again.`, "Switch it on anyway"))) return;
+    await save(s.id, live, s.data);
+  };
   const { slice: rows, setPage, pager } = usePaging(shown);
   if (!items) return <Loading />;
 
@@ -120,7 +134,7 @@ export function ScriptsTab({ accountId, creator, changed }: { accountId: string;
         <span className="grow" />
         <button type="button" className="primary" onClick={() => setDraft(blank())}><PlusIcon /> New Script</button>
       </div>
-      <div className="note">A script is a trigger and the steps that follow it. A script can start by itself (on an event or keywords) and run in Try Jazz; running them on real chats is not switched on yet.</div>
+      <div className="note">A script that starts on a keyword or on the fan asking for content runs in real chats. Each fan gets it once. For a fan who says the same again later, make a next version with another set. Scripts that start on an event run only in Try Jazz.</div>
       {draft && <ScriptEditor draft={draft} creator={creator ?? ""} products={(products ?? []).filter((p) => p.live)} onSave={(x) => save(x.id, x.live, x.data)} onClose={() => setDraft(null)} />}
       <table className="data-table">
         <thead><tr><th>Name</th>{creator !== undefined && <th>Creator</th>}<th>Trigger</th><th>Runs</th><th>Messages</th><th>Sales</th><th>Total Uplifts</th><th>Live</th><th /></tr></thead>
@@ -131,9 +145,10 @@ export function ScriptsTab({ accountId, creator, changed }: { accountId: string;
               {creator !== undefined && <td>{creator}</td>}
               <td className="lib-text">{s.data.trigger}</td>
               <td>0</td><td>{s.data.steps.length}</td><td>–</td><td>–</td>
-              <td><input type="checkbox" role="switch" aria-label="Live" checked={s.live} onChange={(e) => void save(s.id, e.target.checked, s.data)} /></td>
+              <td><input type="checkbox" role="switch" aria-label="Live" checked={s.live} onChange={(e) => void setLive(s, e.target.checked)} /></td>
               <td className="row-actions">
                 <button onClick={() => setDraft({ id: s.id, live: s.live, data: s.data })}>Edit</button>
+                {(s.data.startsOn === "keywords" || s.data.startsOn === "content") && <button onClick={() => void nextVersion(s)}>Make next version</button>}
                 <button className="danger" onClick={() => void confirm(`Delete "${s.data.name}"?`).then((ok) => void (ok && remove(s.id)))}>Delete</button>
               </td>
             </tr>

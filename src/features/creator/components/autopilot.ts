@@ -2,7 +2,7 @@
 // run against ONE made-up fan on a virtual clock. It is pure: nothing is saved and nothing is sent to anyone. The browser keeps the
 // state, asks the writer (the AI) for the texts the engine cannot make, and hands the answers back. The same rules can later run
 // against real fans; for now they only run here.
-import { asksForContent, asksForFacts, BUYING, isCustomRequest, keywordHit, flowKids, fanTurnsSince, isBotQuestion, type Advanced, type FlowNode, type Targeting } from "../schema.ts";
+import { askedKind, asksForContent, fitsAsk, versionWaits, asksForFacts, BUYING, isCustomRequest, keywordHit, flowKids, fanTurnsSince, isBotQuestion, type Advanced, type FlowNode, type Targeting } from "../schema.ts";
 import type { Item } from "../types.ts";
 
 export type SimConfig = { creator: string; enabled: boolean; handleChats: boolean; bumpOn: boolean; adv: Advanced; targeting: Targeting; bumps: Item<"bump">[]; flows: Item<"flow">[]; scripts?: Item<"script">[]; products: Item<"product">[]; lists: Item<"fanlist">[] };
@@ -190,8 +190,16 @@ function startScripts(s: Sim, cfg: SimConfig, on: ScriptStart, text = ""): boole
   if (!cfg.enabled || !cfg.handleChats) return false;
   const fits = (cfg.scripts ?? []).filter((x) => x.live && x.data.startsOn === on && x.data.steps.length && (on !== "keywords" || keywordHit(x.data.keywords, text)));
   if (on === "content" && !asksForContent(text)) return false;
-  const sc = fits[0];
-  if (!sc) return false;
+  // as in a real chat: the fan's words start a script once, its next version after a wait, and never for something she does not sell
+  const byWords = on === "keywords" || on === "content";
+  const taken = new Map((s.scriptRuns ?? []).filter((r) => r.step > 0).map((r) => [r.script, r.lastAt]));
+  const kind = on === "content" ? askedKind(text) : [];
+  const sold = !kind.length || cfg.products.some((p) => p.live && fitsAsk(p.data, kind));
+  const sc = byWords ? fits.find((x) => sold && !taken.has(x.id) && !versionWaits(x, cfg.scripts ?? [], taken, s.now)) : fits[0];
+  if (!sc) {
+    if (byWords && fits.length) sys(s, sold ? `Script "${fits[0]!.data.name}" not started: this fan has been through it` : `Script "${fits[0]!.data.name}" not started: no set fits "${kind.join(" ")}"`);
+    return false;
+  }
   const running = activeScript(s);
   // a script that only waits on a timer gives way to a script the fan's own words call for; a payment is what the upsell script exists for, so it takes over from a script that is only waiting for an answer; any other running script keeps going
   const buying = on === "buy" || on === "tip";

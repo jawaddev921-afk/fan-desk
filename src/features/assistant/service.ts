@@ -12,7 +12,7 @@ import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClie
 import type { Item, ItemData } from "../creator/types.ts";
 import { askedProduct, fakesPpv, polishReply } from "../creator/schema.ts";
 import { handoffLabel, isServiceReason, notArrived, restrictedTopic, SERVICE_HOLD, SERVICE_NO, serviceReason, violation } from "./schema.ts";
-import { asksAboutHer, asksForContent, asksForFacts, isBotQuestion, isCustomRequest, keywordHit } from "../creator/schema.ts";
+import { asksAboutHer, askedKind, asksForContent, asksForFacts, fitsAsk, fittingSet, isBotQuestion, isCustomRequest, keywordHit, versionWaits } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
 import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
 import { bumpAccountIds } from "../creator/queries.ts";
@@ -481,6 +481,20 @@ const expired = (run: store.ScriptRun, s: Item<"script">) => { const hours = s.d
 /** Minutes to wait before this step, in ms, or null when it waits for the fan's answer. */
 const waitOf = (s: Item<"script">, step: number) => { const o = s.data.stepOptions?.[step]; return o?.afterReply === false ? (o.waitMinutes ?? 0) * 60_000 : null; };
 
+/** The script his words start: one he has not been through, whose sets he does not have, and (when he asks for something in particular) that has it. */
+async function nextScript(accountId: string, fanId: string, scripts: Item<"script">[], text: string, history: Message[]): Promise<Item<"script"> | undefined> {
+  const hits = scripts.filter((s) => startsBy(s, text));
+  if (!hits.length) return undefined;
+  const [taken, shelf] = await Promise.all([store.scriptsTaken(accountId, fanId), shelfOf(accountId, fanId)]);
+  return hits.find((s) => {
+    if (taken.has(s.id) || versionWaits(s, scripts, taken, Date.now())) return false;
+    const sets = s.data.steps.flatMap((_, i) => { const id = s.data.stepOptions?.[i]?.productId; return id == null ? [] : [stepSet(shelf, id, history)]; });
+    if (sets.includes(null)) return false;
+    const kind = s.data.startsOn === "content" ? askedKind(text) : [];
+    return !kind.length || sets.some((p) => p && fitsAsk(p, kind));
+  });
+}
+
 /** The fan wrote: whether a script takes care of it (its next step, or the first step of a script his words start). `other`: he asked for one set by name or for a service, which goes before any script. */
 async function scriptAnswers(account: Account, fan: Fan, text: string, other: boolean, w: Writer): Promise<boolean> {
   const { account_id: accountId, fan_id: fanId } = fan;
@@ -503,7 +517,7 @@ async function scriptAnswers(account: Account, fan: Fan, text: string, other: bo
     }
     if (run.run_at - Date.now() <= SOON_MS) return true;
   }
-  const next = scripts.find((s) => startsBy(s, text));
+  const next = await nextScript(accountId, fanId, scripts, text, w.history);
   if (!next) {
     if (run && !(current && run.run_at !== null)) await store.endScript(accountId, fanId); // over, expired, or its last step was never sent
     return false;
@@ -524,7 +538,7 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
     return true;
   }
   const opt = script.data.stepOptions?.[run.step];
-  const product = opt?.productId == null ? null : await stepProduct(accountId, fanId, opt.productId);
+  const product = opt?.productId == null ? null : stepSet(await shelfOf(accountId, fanId), opt.productId, w.history);
   if (opt?.productId != null && !product) return stop(); // sold out, or he has it already: the step makes no sense without it
   const step = script.data.steps[run.step]!.replace(/\{name\}/gi, fan.name?.trim() || "babe");
   let text = step;
@@ -543,6 +557,7 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
   }
   if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) { await stop(); return true; } // a person took the chat meanwhile
   const id = await draftOrQueue(account, fan, text, w.settings, w.profile.prices, null, product);
+  await store.takeScript(accountId, fanId, script.id);
   const step1 = run.step + 1;
   const unpaid = ((fan.last_paid_at ?? 0) > run.last_at ? 0 : run.unpaid) + (product ? 1 : 0);
   const done = step1 >= script.data.steps.length || (!!script.data.exitOn && unpaid >= (script.data.exitLimit ?? 2));
@@ -551,14 +566,20 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
   return true;
 }
 
-/** The set a step offers, unless he bought it. 0 = the first of her ladder he was not offered yet. */
-async function stepProduct(accountId: string, fanId: string, productId: number): Promise<ItemData["product"] | null> {
-  const bought = await boughtMedia(accountId, fanId);
-  const products = (await itemsOf(accountId, "product")).filter((p) => p.live && p.data.media.length && !p.data.media.some((m) => bought.has(m.id)));
+type Shelf = { products: Item<"product">[]; offered: Set<string> };
+/** What she can still sell him: her live sets with nothing in them he bought, and the media he was already offered. */
+async function shelfOf(accountId: string, fanId: string): Promise<Shelf> {
+  const [bought, products, out] = await Promise.all([boughtMedia(accountId, fanId), itemsOf(accountId, "product"), store.outboxOfFan(accountId, fanId)]);
+  return {
+    products: products.filter((p) => p.live && p.data.media.length && !p.data.media.some((m) => bought.has(m.id))),
+    offered: new Set(out.filter((o) => o.status === "sent").flatMap((o) => o.media ?? [])),
+  };
+}
+/** The set a step offers, or null when he has it or it is off. 0 = one he was not offered yet: the one that fits what he last asked for, else the first of her ladder. */
+function stepSet({ products, offered }: Shelf, productId: number, history: Message[]): ItemData["product"] | null {
   if (productId) return products.find((p) => p.id === productId)?.data ?? null;
-  const offered = new Set((await store.outboxOfFan(accountId, fanId)).filter((o) => o.status === "sent").flatMap((o) => o.media ?? []));
-  const ladder = products.filter((p) => !p.data.bundle).sort((a, b) => a.data.progression - b.data.progression);
-  return (ladder.find((p) => !p.data.media.some((m) => offered.has(m.id))) ?? ladder[0])?.data ?? null;
+  const ladder = products.map((p) => p.data).filter((p) => !p.bundle && !p.media.some((m) => offered.has(m.id))).sort((a, b) => a.progression - b.progression);
+  return history.filter((m) => m.source === "fan").slice(-6).reverse().map((m) => fittingSet(ladder, m.text)).find(Boolean) ?? ladder[0] ?? null;
 }
 
 /** The steps that go out some minutes after the one before (counted from when that one was really sent). */

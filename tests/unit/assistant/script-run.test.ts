@@ -78,7 +78,7 @@ const minute = async () => {
 };
 const drafts = () => db.all<{ id: string; text: string }>("SELECT id, text FROM outbox WHERE account_id = ? AND status = 'draft'", [A]);
 beforeEach(async () => {
-  for (const t of ["outbox", "script_runs", "reply_jobs", "messages", "fans"]) await db.run(`DELETE FROM ${t}`);
+  for (const t of ["outbox", "script_runs", "script_taken", "reply_jobs", "messages", "fans"]) await db.run(`DELETE FROM ${t}`);
   await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '777', 'u777', 'Sam')", [A]);
   sends.length = 0; calls = 0; reply = first = "";
   await accounts.saveSettings(A, JSON.stringify({ ...defaultSettings("Script"), autoLimits: { delayMinSec: 0, delayMaxSec: 0, perDay: 200, perFanPerHour: 20 } }), true, "auto");
@@ -105,9 +105,15 @@ test("the steps go out one by one: the first word for word without the AI, the s
   assert.equal(sends[2]!.text, reply);
   assert.equal((await store.scriptRun(A, "777"))!.done, true);
 
-  await says("too expensive"); // again: from the first step, and the repeat check lets her own words through
+  reply = "aww I hear you babe 💕";
+  await says("too expensive"); // again: he has been through it, so Jazz answers
   await tick();
-  assert.equal(sends[3]!.text, STEPS[0]);
+  assert.equal(sends[3]!.text, reply);
+
+  await store.resetScripts(A, "777"); // a test chat starts over, and the repeat check lets her own words through
+  await says("too expensive");
+  await tick();
+  assert.equal(sends[4]!.text, STEPS[0]);
 });
 
 test("a rewritten step keeps what the step says: a mere reaction is asked again, and a long one is not cut to the reaction", async () => {
@@ -139,6 +145,7 @@ test("a price question, a named set and a serious message do not get a script st
   assert.equal(sends[3]!.price, 14.99);
   assert.equal(await store.scriptRun(A, "777"), undefined);
 
+  await store.resetScripts(A, "777");
   await says("too expensive");
   await tick();
   await minute();
@@ -175,15 +182,59 @@ test("a person taking the chat ends the script; a set he already bought is not o
   assert.equal(sends.length, 1);
 
   await inboxQ.setFanMode(A, "777", "assistant", null);
+  await store.resetScripts(A, "777");
+  reply = "you already have that one babe 😘";
   await inboxQ.addMessage(A, "777", "out", "human", "set", { ofId: "b1", createdAt: at(), price: 9.99, opened: true, media: [{ id: "11", type: "photo", url: "", locked: false, price: 0 }] });
   await says("too expensive");
   await tick();
-  await minute();
-  assert.equal(sends.length, 2, "only the first step again");
+  assert.deepEqual([sends.length, sends[1]!.text], [2, reply], "a script with a set he has does not start");
 });
 
 test("asking for content starts the content script with the set that fits", async () => {
   await says("got any pics?");
   await tick();
   assert.deepEqual([sends[0]!.price, sends[0]!.media], [9.99, 1]);
+});
+
+test("asking for something in particular gets the set that has it, or no script at all", async () => {
+  reply = "mm not that one babe, but tell me more 😏";
+  await says("do you have a feet video?");
+  await tick();
+  assert.deepEqual([sends[0]!.text, sends[0]!.price], [reply, undefined], "nothing she sells fits: Jazz answers, no set goes out");
+
+  await creator.createItem(A, "product", true, { name: "Pedi day", price: 12, description: "", tags: ["feet", "toes"], progression: 3, bundle: false, media: [{ id: "33", type: "video" }] });
+  const pedi = (await creator.itemsOf(A, "product")).at(-1)!.id;
+  await says("any feet pics?");
+  await tick();
+  assert.equal(sends[1]!.price, 12);
+  await creator.removeItem(A, pedi);
+});
+
+test("the next version of a script comes only after its wait, and once", async () => {
+  const first = (await creator.itemsOf(A, "script")).find((s) => s.data.name === "Price objection")!;
+  await creator.createItem(A, "script", true, { ...first.data, name: "Price objection 2", versionOf: first.id, gapDays: 7, steps: ["okay, something softer then 💕"], stepOptions: [{ mode: "exact" }] });
+  const second = (await creator.itemsOf(A, "script")).at(-1)!.id;
+  await says("too expensive");
+  await tick();
+  assert.equal(sends[0]!.text, STEPS[0]);
+  await store.endScript(A, "777");
+  const days = (n: number) => db.run("UPDATE script_taken SET at = at - ?", [n * 86_400_000]);
+
+  reply = "I hear you babe";
+  await days(6);
+  await says("too expensive");
+  await tick();
+  assert.equal(sends[1]!.text, reply);
+
+  await days(2);
+  await says("still too expensive");
+  await tick();
+  assert.equal(sends[2]!.text, "okay, something softer then 💕");
+
+  reply = "no rush at all 😘";
+  await days(30);
+  await says("too expensive babe");
+  await tick();
+  assert.equal(sends[3]!.text, reply);
+  await creator.removeItem(A, second);
 });

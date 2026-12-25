@@ -12,7 +12,7 @@ import { fanName, avatarSrc, inboxLink } from "@/features/inbox/components/FanLi
 import { FanInsights } from "@/features/inbox/components/FanInsights.tsx";
 import { FanPanel } from "@/features/inbox/components/FanPanel.tsx";
 import { lockedLabel, readMessage } from "@/features/inbox/schema.ts";
-import { CloseIcon, HourglassIcon, LinkIcon, LockIcon, SearchIcon, UsersIcon, VideoIcon } from "@/components/common/icons.tsx";
+import { CloseIcon, HourglassIcon, LinkIcon, LockIcon, SearchIcon, UsersIcon, VideoIcon, WorkflowIcon } from "@/components/common/icons.tsx";
 import { Nickname } from "@/features/inbox/components/Nickname.tsx";
 import { ManagerStrip } from "./ManagerStrip.tsx";
 import type { FanDetail } from "@/app/api/_lib/views.ts";
@@ -176,6 +176,13 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
               await call("POST", `${base}/help`, { note });
               setFlash({ kind: "ok", text: "Asked. They will see it on the Team tab." });
             })}><UsersIcon /> <span>Help</span></button>
+          )}
+          {perms.includes("izzy.setup_content") && (
+            <button type="button" className="icon-btn" aria-label="Let scripts start again" title="Let scripts start again for this fan (for testing)" disabled={busy} onClick={() => void act(async () => {
+              if (!(await confirm(`${fanName(fan)} can get every script once more, from its first step. Use this on a test chat.`, "Let scripts start again"))) return;
+              await call("POST", `${base}/reset-scripts`);
+              setFlash({ kind: "ok", text: "Scripts can start again in this chat." });
+            })}><WorkflowIcon /></button>
           )}
           <button className={`icon-btn${findOpen ? " on" : ""}`} aria-label="Search in this chat" aria-expanded={findOpen} title="Search in this chat" onClick={() => { setFindOpen((v) => !v); setFind(""); }}><SearchIcon /></button>
           <a className="icon-btn" href={`https://onlyfans.com/my/chats/chat/${encodeURIComponent(fan.fan_id)}`} target="_blank" rel="noreferrer" aria-label="Open this chat on OnlyFans" title="Open this chat on OnlyFans"><LinkIcon /></a>
