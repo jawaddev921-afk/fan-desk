@@ -690,6 +690,12 @@ export async function awayUserIds(ownerId: number, now: number): Promise<Set<num
   return new Set(rows.map((r) => r.user_id));
 }
 
+/** The member's browser has the app on screen (`active`: with the mouse or keyboard in use). Changes nothing for someone who is in no team. */
+export const markSeen = (userId: number, active: boolean, now: number) =>
+  db.run(`UPDATE team_members SET seen_at = ?${active ? ", active_at = ?" : ""} WHERE user_id = ? AND removed_at IS NULL`, active ? [now, now, userId] : [now, userId]);
+export const seenTimes = (ownerId: number) =>
+  db.all<{ user_id: number; seen_at: number | null; active_at: number | null }>("SELECT user_id, seen_at, active_at FROM team_members WHERE owner_id = ? AND status = 'active' AND removed_at IS NULL", [ownerId]);
+
 /** This member's own leaves (not declined or cancelled) that overlap the period: a new request may not double up. */
 export async function ownLeaveOverlap(ownerId: number, userId: number, startsAt: number, endsAt: number): Promise<number> {
   const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM team_leave WHERE owner_id = ? AND user_id = ? AND status IN ('pending', 'approved') AND starts_at < ? AND ends_at > ?", [ownerId, userId, endsAt, startsAt]);

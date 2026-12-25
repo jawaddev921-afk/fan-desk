@@ -373,6 +373,21 @@ test("the assignment overview counts every chat on the server, lists each chatte
   await assert.rejects(async () => inboxH.assignmentOverviewHandler(ctx(ada)), /Not found|do not have permission/); // a chatter does not hand out chats
 });
 
+test("who is here: online while the app is used, idle when it is only open, else last seen; only for people who manage the team", async () => {
+  const h = await import("../../../src/features/accounts/handlers.ts");
+  const { presenceOf } = await import("../../../src/features/accounts/types.ts");
+  const [ada, bo] = [await id("ao1@t.test"), await id("ao2@t.test")];
+  type Seen = Record<number, { state: string; seenAt: number | null }>;
+  const asks = async (userId: number, q = "") => ((await h.alertsHandler({ user: { id: userId, email: "x", name: null }, params: {}, json: async () => ({}), text: async () => "", headers: new Headers(), req: new Request("http://x"), url: new URL(`http://x/${q}`) })) as { presence: Seen }).presence;
+  assert.equal((await asks(owner))[ada]!.state, "offline");
+  assert.deepEqual(await asks(ada, "?active"), {}); // a chatter is told nothing about the others
+  await asks(bo);
+  const now = await asks(owner);
+  assert.deepEqual([now[ada]!.state, now[bo]!.state, now[owner]], ["online", "idle", undefined]);
+  assert.equal(presenceOf({ seen_at: 1000, active_at: 1000 }, false, 1000 + 90_000).state, "offline");
+  assert.equal(presenceOf({ seen_at: 1000, active_at: 1000 }, true, 1001).state, "away"); // time off wins
+});
+
 test("chatters answer chats: no other built-in role may reply, notes or approve, and a Supervisor takes a chat over (logged) before answering it", async () => {
   const types = await import("../../../src/features/accounts/types.ts");
   const inboxH = await import("../../../src/features/inbox/handlers.ts");

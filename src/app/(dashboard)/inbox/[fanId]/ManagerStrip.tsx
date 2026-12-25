@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { MoveChatsDialog } from "@/features/accounts/components/MoveChatsDialog.tsx";
+import { PresenceTag } from "@/features/accounts/components/presence.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
 import { enc } from "@/lib/client/api.ts";
 
@@ -49,6 +50,7 @@ export function ManagerStrip({ accountId, fanId, base, holder, holderId, canAssi
     <div className="manager-strip">
       <div className="ms-text">
         <b>{holder ? `This chat is with ${holder}` : "Nobody holds this chat"}</b>
+        {holderId !== null && <PresenceTag userId={holderId} />}
         <span>Chatters answer chats. You manage them.</span>
       </div>
       <div className="ms-actions">

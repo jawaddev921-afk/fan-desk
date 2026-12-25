@@ -5,7 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
-import { can, type TeamPermission } from "@/features/accounts/types.ts";
+import { PresenceContext } from "@/features/accounts/components/presence.tsx";
+import { can, type Presence, type TeamPermission } from "@/features/accounts/types.ts";
 import { ProfileMenu } from "./ProfileMenu.tsx";
 import { TABS } from "@/config/navigation.ts";
 
@@ -18,19 +19,27 @@ const TAB_PERMS: Record<string, TeamPermission[]> = {
   "/connection": ["team.add_remove_creators"],
 };
 
+const IDLE_MS = 5 * 60_000; // no mouse or key for this long: the team sees "Idle"
+
 /** The top bar and the page area shared by every dashboard page. */
 export function Shell({ children }: { children: ReactNode }) {
   const { me, loading, call } = useSession();
   const pathname = usePathname();
   const router = useRouter();
   const [alerts, setAlerts] = useState(0); // chats that waited too long for a reply and were reported to this person
+  const [presence, setPresence] = useState<Record<number, Presence>>({}); // who of the team is here now (managers only)
   useEffect(() => {
     if (!me || me.pendingTeam) return;
     let live = true;
-    const load = () => void api<{ unread: number }>("GET", "/api/team/alerts").then((r) => live && setAlerts(r.unread)).catch(() => {});
+    let touched = Date.now();
+    const touch = () => { touched = Date.now(); };
+    const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    for (const e of events) window.addEventListener(e, touch, { passive: true });
+    const load = () => void api<{ unread: number; presence: Record<number, Presence> }>("GET", `/api/team/alerts${Date.now() - touched < IDLE_MS ? "?active" : ""}`)
+      .then((r) => { if (live) { setAlerts(r.unread); setPresence(r.presence); } }).catch(() => {});
     load();
     const t = setInterval(() => { if (!document.hidden) load(); }, 30_000);
-    return () => { live = false; clearInterval(t); };
+    return () => { live = false; clearInterval(t); for (const e of events) window.removeEventListener(e, touch); };
   }, [me?.userId, me?.pendingTeam]); // eslint-disable-line react-hooks/exhaustive-deps
   const chatter = me?.role === "chatter" || !!me?.pendingTeam; // a chatter, or someone waiting to be approved: inbox and team only
   const allowed = (href: string) => {
@@ -76,7 +85,7 @@ export function Shell({ children }: { children: ReactNode }) {
         {credits != null && <span className="chip" title="OFMAPI credits left">{credits} credits</span>}
         <ProfileMenu name={me.name} email={me.email} credits={credits} onLogout={async () => { await call("POST", "/api/auth/logout").catch(() => {}); router.replace("/login"); }} />
       </header>
-      <div className="content">{children}</div>
+      <PresenceContext value={presence}><div className="content">{children}</div></PresenceContext>
     </div>
   );
 }

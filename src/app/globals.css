@@ -1718,6 +1718,12 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0; hei
 .team-page .tm-who-text { display: grid; gap: 1px; min-width: 0; }
 .team-page .tm-name-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .team-page .tm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; color: var(--tm-text); }
+.presence { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.presence::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+.presence.is-online::before { background: var(--ok); }
+.presence.is-idle::before { background: #facc15; }
+.presence.is-away::before { background: transparent; border: 2px solid #64748b; }
+.manager-strip .presence { margin-left: 0; }
 .team-page .tm-email { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--tm-muted); }
 .team-page .tm-name-input { width: 170px; height: 28px; padding: 3px 7px !important; font-size: 13px; font-weight: 600; }
 .team-page .tm-icon-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: #8a90a0; }

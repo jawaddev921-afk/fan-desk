@@ -13,6 +13,7 @@ import { TeamAlerts } from "./TeamAlerts.tsx";
 import { TeamNeedsYou } from "./TeamNeedsYou.tsx";
 import { TeamTimeOff } from "./TeamTimeOff.tsx";
 import { MyNumbers, TeamInsights } from "./TeamInsights.tsx";
+import { PresenceTag } from "./presence.tsx";
 import { useSession } from "./session.tsx";
 
 type Member = {
@@ -213,6 +214,7 @@ function NameCell({ m, pending, editable, onPatch }: { m: Member; pending?: bool
               </button>
             )}
             {pending && <span className="tm-pending-badge">Pending</span>}
+            <PresenceTag userId={m.user_id} />
           </div>
         )}
         <span className="tm-email">{m.email}</span>
@@ -395,7 +397,7 @@ function AssignmentOverview() {
             <ul className="tm-ao-rows">
               {data.by.map((r) => (
                 <li key={r.id}>
-                  <span className="tm-person"><Avatar name={r.name} id={String(r.id)} /><b>{r.name}</b></span>
+                  <span className="tm-person"><Avatar name={r.name} id={String(r.id)} /><b>{r.name}</b><PresenceTag userId={r.id} /></span>
                   <progress max={Math.max(1, data.total)} value={r.count} aria-label={`${r.name} holds ${r.count} of ${data.total} chats`} />
                   <span className="tm-ao-count">{r.count}<small>{share(r.count)}%</small></span>
                 </li>

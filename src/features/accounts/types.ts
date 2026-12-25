@@ -337,3 +337,11 @@ export type MeView = {
   connection: ConnectionInfo | null;
   accounts: AccountView[];
 };
+
+/** What a manager sees next to a team member. It is about this app, not OnlyFans. */
+export type Presence = { state: "online" | "idle" | "away" | "offline"; seenAt: number | null };
+const PRESENCE_MS = 90_000; // the browser reports every 30 s: two missed reports are still "here"
+export function presenceOf(m: { seen_at: number | null; active_at: number | null }, away: boolean, now: number): Presence {
+  const recent = (t: number | null) => t !== null && now - t < PRESENCE_MS;
+  return { state: away ? "away" : recent(m.active_at) ? "online" : recent(m.seen_at) ? "idle" : "offline", seenAt: m.seen_at };
+}

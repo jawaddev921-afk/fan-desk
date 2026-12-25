@@ -4,9 +4,9 @@ import { z } from "zod";
 import { bus } from "../../lib/events.ts";
 import { HttpError, parseBody, type Handler } from "../../lib/http.ts";
 import { rateLimit } from "../auth/service.ts";
-import { createGroup, deleteGroup, groupsOf, membersOf, removedMembersOf, renameGroup, rolesOf, saveSettings, setGroupMembers, setGroupWeights } from "./queries.ts";
+import { createGroup, deleteGroup, groupsOf, markSeen, membersOf, removedMembersOf, renameGroup, rolesOf, saveSettings, setGroupMembers, setGroupWeights } from "./queries.ts";
 import { AccountPatchSchema, JoinTeamBody, parseSettings, MemberPatchBody, RoleBody, RolePatchBody, SaveAiKeyBody, SaveKeyBody } from "./schema.ts";
-import { assertMayStartAuto, createTeamRole, deleteTeamRole, disconnect, hidePay, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, requireWriter, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, updateTeamRole } from "./service.ts";
+import { assertMayStartAuto, createTeamRole, deleteTeamRole, disconnect, hidePay, importAccounts, joinTeam, patchMember, registerWebhook, removeAiKey, removeTeamMember, requireAccountAccess, requireConnection, requirePermission, requireWriter, restoreTeamMember, saveApiKey, setAiKey, decideLeave, giveLeave, myAlerts, readMyAlerts, replyTarget, setReplyTarget, listLeaves, memberWork, myPerformance, nudge, pauseAuto, requestLeave, resumeAuto, teamActivity, teamInvite, teamPerformance, teamPresence, updateTeamRole } from "./service.ts";
 
 const TEAM_MANAGE = ["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"] as const;
 
@@ -208,7 +208,12 @@ export const decideLeaveHandler: Handler = async (ctx) => {
 };
 
 // ---- reply target and alerts
-export const alertsHandler: Handler = async ({ user }) => myAlerts(user.id);
+/** The browser asks every 30 s while the app is on screen, so this is also where a member is marked as seen. Statuses go only to people who manage the team. */
+export const alertsHandler: Handler = async ({ user, url }) => {
+  await markSeen(user.id, url.searchParams.has("active"), Date.now());
+  const ownerId = await requirePermission(user.id, TEAM_MANAGE).catch(() => null);
+  return { ...(await myAlerts(user.id)), presence: ownerId === null ? {} : await teamPresence(ownerId) };
+};
 export const readAlertsHandler: Handler = async ({ user }) => { await readMyAlerts(user.id); return { ok: true }; };
 export const replyTargetHandler: Handler = async ({ user }) => replyTarget(user.id);
 export const setReplyTargetHandler: Handler = async ({ user, json }) => {
