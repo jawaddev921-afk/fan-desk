@@ -7,11 +7,14 @@ import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
 const pg = await startTestDb();
 const sends: { text: string; price?: number; media: number }[] = [];
 let reply = ""; // what the model writes; empty = its limit is used up
+let first = ""; // what it writes on the first call only, when set
 let calls = 0;
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   if (url.pathname.endsWith("/chat/completions")) {
     calls++;
-    return reply ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
+    const text = first || reply;
+    first = "";
+    return text ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply: text, summary: "", bio_field: "none" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
   }
   if (req.method === "GET" && /\/conversations\/777$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (req.method !== "POST" || !/\/conversations\/777\/messages$/.test(url.pathname)) return false;
@@ -77,7 +80,7 @@ const drafts = () => db.all<{ id: string; text: string }>("SELECT id, text FROM 
 beforeEach(async () => {
   for (const t of ["outbox", "script_runs", "reply_jobs", "messages", "fans"]) await db.run(`DELETE FROM ${t}`);
   await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '777', 'u777', 'Sam')", [A]);
-  sends.length = 0; calls = 0; reply = "";
+  sends.length = 0; calls = 0; reply = first = "";
   await accounts.saveSettings(A, JSON.stringify({ ...defaultSettings("Script"), autoLimits: { delayMinSec: 0, delayMaxSec: 0, perDay: 200, perFanPerHour: 20 } }), true, "auto");
 });
 
@@ -105,6 +108,19 @@ test("the steps go out one by one: the first word for word without the AI, the s
   await says("too expensive"); // again: from the first step, and the repeat check lets her own words through
   await tick();
   assert.equal(sends[3]!.text, STEPS[0]);
+});
+
+test("a rewritten step keeps what the step says: a mere reaction is asked again, and a long one is not cut to the reaction", async () => {
+  await says("too expensive");
+  await tick();
+  await minute();
+  calls = 0;
+  first = "taking your time? 😜";
+  reply = "taking your time? 😜\nno rush babe, I can save the full one for you until payday if you want";
+  await says("hmm");
+  await tick();
+  assert.equal(calls, 2);
+  assert.match(sends[2]!.text, /payday/);
 });
 
 test("a price question, a named set and a serious message do not get a script step", async () => {

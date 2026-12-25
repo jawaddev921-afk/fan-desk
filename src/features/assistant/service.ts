@@ -193,6 +193,13 @@ const repeatNudge = (history: Message[]) => `\n\nYour draft repeats what she alr
 
 /** Everyday words that appear in almost any text: a reply containing one of them proves nothing about whether it used her fact. */
 const COMMON_WORD = /^(want|know|with|have|that|this|they|them|then|what|when|your|from|about|just|like|love|very|also|some|much|more|than|will|would|could|been|into|only|over|such|even|really|things?|always|often|other|there|their|these|those|which|were|here|good|well|make|take|come|going|doing|being|whatever|favorite)$/i;
+/** A script step the writer left out: it only reacted to the fan ("taking your time?") and none of the step's own words came through. */
+const missesJob = (reply: string, profile: string) => {
+  const job = profile.includes("goes out LOCKED together") ? "" : (/Her next text has this job: "([\s\S]*?)"\. Write ONLY/.exec(profile)?.[1] ?? ""); // a step with a set is checked by the set's name
+  const words = job.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !COMMON_WORD.test(w));
+  return words.length > 0 && !words.some((w) => reply.toLowerCase().includes(w.slice(0, 5)));
+};
+const MISSED_JOB = "\n\nYour draft only reacted to the fan and left the job out. Write it again: a few words of reaction at most, then what the job says, clearly, in her own words.";
 const RETRY_BUDGET_MS = (client: VeniceClient | null) => (!client && config.aiProvider === "ollama" ? 70_000 : 40_000); // a retry is only started while the first answer came back in time
 /** A link, a promo or a pitch: the signs of real spam. A plain question is not spam, whatever a small model says. */
 const SPAMMY = /(https?:\/\/|www\.|\.com\b|\bt\.me\b|telegram|whatsapp|click (here|the link)|check (out )?my (page|profile|link)|dm me|promo|giveaway|crypto|bitcoin)/i;
@@ -216,7 +223,7 @@ async function decideReply(s: Settings, fan: Fan, history: Message[], profile: s
   const failed = first.decision.needs_human || first.decision.intent === "spam" || !first.decision.reply.trim() || (flirty && refusesFlirting(first.decision.reply));
   const soft = failed && (first.decision.needs_human || !first.decision.reply.trim()) && last?.source === "fan" && !needsPerson(last.text); // a hand-off or silence with no real reason behind it
   const job = /Her next text has this job:/.test(profile);
-  const redo = failed ? (job && JOB_NUDGE) || (flirty && NUDGE) || (soft && SOFT_NUDGE) : !first.decision.needs_human && soundsLikeSupport(first.decision.reply) ? VOICE_NUDGE : !first.decision.needs_human && repeatsEarlier(first.decision.reply, history) ? repeatNudge(history) : "";
+  const redo = failed ? (job && JOB_NUDGE) || (flirty && NUDGE) || (soft && SOFT_NUDGE) : !first.decision.needs_human && soundsLikeSupport(first.decision.reply) ? VOICE_NUDGE : !first.decision.needs_human && repeatsEarlier(first.decision.reply, history) ? repeatNudge(history) : missesJob(first.decision.reply, profile) ? MISSED_JOB : "";
   let result = first;
   if (redo && !late()) {
     const again = await decideOnce(s, fan, history, profile + redo, client);
@@ -526,7 +533,7 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
     try {
       const { decision, usage } = await decideReply(w.settings, fan, w.client?.small ? w.history.slice(-8) : w.history, w.profile.text + stepNudge(step) + (product ? attachNudge(product) : ""), "", null, w.client);
       await store.recordUsage(accountId, usage.model, usage.input, usage.output);
-      if (!decision.needs_human) text = polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: product ? Math.max(w.profile.maxWords, 35) : w.profile.maxWords }).trim();
+      if (!decision.needs_human) text = polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: Math.max(w.profile.maxWords, 35) }).trim(); // room for the reaction and the step: cut at her usual length, only the reaction was left
     } catch (err) {
       if (!product && fanWaits) throw err; // tried again like any reply, at the same step
       console.error(`[worker] script step ${accountId}/${fanId}:`, err);
