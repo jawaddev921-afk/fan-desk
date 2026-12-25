@@ -17,7 +17,9 @@ type Events = {
   /** A fan came online on OnlyFans (from the webhook, only while an account bumps fans). */
   "fan:online": [accountId: string, fanId: string];
   /** A fan who was with Jazz tipped or bought; the chat is already with a person now. */
-  "fan:paid": [accountId: string, fanId: string];
+  "fan:paid": [accountId: string, fanId: string, what: "tip" | "buy"];
+  /** A fan subscribed (from the webhook); `again`: he was a subscriber before. */
+  "fan:subscribed": [accountId: string, fanId: string, again: boolean];
   /** A fan liked one of her posts (from the webhook). */
   "fan:liked": [accountId: string, fanId: string];
   /** The creator put up a new post or story on OnlyFans (from the webhook). */

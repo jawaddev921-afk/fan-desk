@@ -14,11 +14,11 @@ import { askedProduct, fakesPpv, polishReply } from "../creator/schema.ts";
 import { handoffLabel, isServiceReason, notArrived, restrictedTopic, SERVICE_HOLD, SERVICE_NO, serviceReason, violation } from "./schema.ts";
 import { asksAboutHer, askedKind, asksForContent, asksForFacts, fitsAsk, fittingSet, isBotQuestion, isCustomRequest, keywordHit, versionWaits } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
-import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
+import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf, quietRules, runListSyncs, runSpendFill, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, boughtMedia, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
 import { recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
@@ -34,6 +34,7 @@ const AssistantDecision = z.object({
   reply: z.string().describe("The reply to send to the fan. Empty string if needs_human is true or the message is spam."),
   summary: z.string().describe("One line for the team: who this fan is, what they want, what to offer next"),
   bio_field: z.string().catch("none").describe("If the fan asks something about HER that one of the About-her lines answers (age, pets, topics, dreams, turn-ons, any question about her), the key in [brackets] of that line; else the word none"),
+  script: z.number().int().catch(0).describe("The number in [brackets] of the script whose 'starts when' clearly fits the fan's last message; else 0"),
 });
 type AssistantDecision = z.infer<typeof AssistantDecision>;
 type Usage = { model: string; input: number; output: number };
@@ -102,6 +103,7 @@ const HANDOFF = (why: string): AssistantDecision => ({
   reply: "",
   summary: "AI declined or failed on this message; please review.",
   bio_field: "none",
+  script: 0,
 });
 
 async function decideOllama(s: Settings, fan: Fan, history: Message[], profile: string): Promise<{ decision: AssistantDecision; usage: Usage }> {
@@ -296,7 +298,7 @@ const ARRIVED_REASON = "Fan says something did not arrive or does not open";
 const BOT_REASON = "Fan is suspicious";
 
 // ---- preview: what the writer would answer to a made-up fan message (nothing is stored, sent or counted)
-export type Preview = { reply: string; needsHuman: boolean; reason: string; intent: string; summary: string; model: string };
+export type Preview = { reply: string; needsHuman: boolean; reason: string; intent: string; summary: string; model: string; script?: number };
 
 const SMALL_PROFILE = { maxExamples: 6, maxChars: 5500 };
 export type Turn = { from: "fan" | "creator"; text: string };
@@ -337,7 +339,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   } catch (err) {
     throw new HttpError(502, `The writer is not available: ${err instanceof Error ? err.message.slice(0, 160) : "unknown error"}`);
   }
-  return { reply: say(decision.reply), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model };
+  return { reply: say(decision.reply), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model, script: decision.script };
 }
 
 // ---- worker: reply jobs and sending
@@ -436,6 +438,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     await setFanMode(accountId, fanId, "human", "too many AI replies in the last hour");
     return;
   }
+  if (decision.script && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
 
   const paid = set ? await boughtMedia(accountId, fanId) : null;
   const hold = set?.media.some((m) => paid!.has(m.id))
@@ -469,8 +472,7 @@ async function draftOrQueue(account: Account, fan: Fan, text: string, settings: 
   return id;
 }
 
-// ---- scripts: the creator's saved steps, one by one. They start on a keyword or when the fan asks for content; the rules are the simulator's (creator/components/autopilot.ts).
-// shortcut: scripts that start on an event (new subscriber, online, purchase...) do not run yet, because they write to a fan who did not write first. Add them here when that is wanted.
+// ---- scripts: the creator's saved steps, one by one. They start on the fan's words (a keyword, asking for content, or Jazz sees that the trigger text fits) or on something he does (`scriptOnEvent`); the rules are the simulator's (creator/components/autopilot.ts).
 type Writer = { settings: Settings; profile: Awaited<ReturnType<typeof writerContext>>; client: VeniceClient | null; history: Message[] };
 const SOON_MS = 3 * 60_000; // a timed step this close answers the fan's message; a later one leaves it to Jazz
 const HOUR_MS = 60 * 60_000;
@@ -483,7 +485,9 @@ const waitOf = (s: Item<"script">, step: number) => { const o = s.data.stepOptio
 
 /** The script his words start: one he has not been through, whose sets he does not have, and (when he asks for something in particular) that has it. */
 async function nextScript(accountId: string, fanId: string, scripts: Item<"script">[], text: string, history: Message[]): Promise<Item<"script"> | undefined> {
-  const hits = scripts.filter((s) => startsBy(s, text));
+  return startable(accountId, fanId, scripts.filter((s) => startsBy(s, text)), scripts, history, text);
+}
+async function startable(accountId: string, fanId: string, hits: Item<"script">[], scripts: Item<"script">[], history: Message[], text = ""): Promise<Item<"script"> | undefined> {
   if (!hits.length) return undefined;
   const [taken, shelf] = await Promise.all([store.scriptsTaken(accountId, fanId), shelfOf(accountId, fanId)]);
   return hits.find((s) => {
@@ -522,13 +526,83 @@ async function scriptAnswers(account: Account, fan: Fan, text: string, other: bo
     if (run && !(current && run.run_at !== null)) await store.endScript(accountId, fanId); // over, expired, or its last step was never sent
     return false;
   }
-  const fresh: store.ScriptRun = { account_id: accountId, fan_id: fanId, script_id: next.id, step: 0, run_at: null, outbox_id: null, last_at: Date.now(), unpaid: 0, done: false };
+  return begin(account, fan, next, w);
+}
+const newRun = (accountId: string, fanId: string, scriptId: number, runAt: number | null, event: string | null): store.ScriptRun => ({ account_id: accountId, fan_id: fanId, script_id: scriptId, step: 0, run_at: runAt, outbox_id: null, last_at: Date.now(), unpaid: 0, done: false, event });
+async function begin(account: Account, fan: Fan, next: Item<"script">, w: Writer): Promise<boolean> {
   const wait = waitOf(next, 0);
-  if (wait) fresh.run_at = Date.now() + wait;
+  const fresh = newRun(fan.account_id, fan.fan_id, next.id, wait ? Date.now() + wait : null, null);
   await store.saveScriptRun(fresh);
   return wait ? true : playStep(account, fan, fresh, next, w, true);
 }
 
+/** "Jazz decides from the trigger text": the writer said this script fits what the fan wrote. False = it may not start, his reply goes out instead. */
+async function chosenScript(account: Account, fan: Fan, id: number, w: Writer): Promise<boolean> {
+  const { account_id: accountId, fan_id: fanId } = fan;
+  const run = await store.scriptRun(accountId, fanId);
+  if (run && !run.done) return false; // another one waits at its step
+  const scripts = await liveScripts(accountId);
+  const next = await startable(accountId, fanId, scripts.filter((s) => s.id === id && (s.data.startsOn ?? "jazz") === "jazz"), scripts, w.history);
+  return !!next && begin(account, fan, next, w);
+}
+
+type ScriptEvent = "subscribe" | "resubscribe" | "online" | "like" | "tip" | "buy" | "expire";
+const isPayment = (event: string | null) => event === "tip" || event === "buy";
+const EVENT_NOTE: Record<string, string> = { subscribe: "he just subscribed", resubscribe: "he just subscribed again", online: "he just came online", like: "he just liked one of her posts", tip: "he just tipped", buy: "he just bought a set", expire: "his subscription just ended" };
+const SCRIPT_DRAFT_CAP = 100; // no new script starts by itself while this many drafts wait for a person
+
+/**
+ * Something the fan did starts a script: its first step goes out in a moment (`runScriptSteps`). False = none did, so a bump may.
+ * He did not write first, so the limits of the bumps count: once per fan, not over the day's limit, and for "online" and "like" only in a quiet chat, not soon after another bump or script.
+ */
+async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEvent): Promise<boolean> {
+  const scripts = await liveScripts(accountId);
+  const hits = scripts.filter((s) => s.data.startsOn === event);
+  if (!hits.length) return false;
+  const [account, found, run] = await Promise.all([getAccount(accountId), getFan(accountId, fanId), store.scriptRun(accountId, fanId)]);
+  const fan = found && isPayment(event) ? { ...found, mode: "assistant" as const } : found; // the payment itself put him with a person: she still thanks him
+  if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId)) || (!fan.ai_on && (await isCreatorChat(accountId, fanId)))) return false;
+  const current = run && !run.done ? scripts.find((s) => s.id === run.script_id) : undefined;
+  if (run && current && !expired(run, current)) return false; // one at a time
+  if (!isPayment(event)) {
+    const quiet = event === "online" || event === "like" ? await quietRules(accountId) : { gapMs: 0, cooldownMs: 0 };
+    if (!(await store.mayWriteFirst(accountId, fanId, quiet.gapMs, quiet.cooldownMs))) return false;
+    const full = replyMode(account, fan) === "auto" && !account.auto_paused_at
+      ? (await store.autoSentSince(accountId, Date.now() - DAY_MS, false, true)) >= parseSettings(account.settings).autoLimits.perDay
+      : (await store.pendingCount(accountId)) >= SCRIPT_DRAFT_CAP;
+    if (full || (await targetingVerdict(account.user_id, accountId, fanId))) return false;
+  }
+  const next = await startable(accountId, fanId, hits, scripts, await recentMessages(accountId, fanId, 30));
+  if (!next) return false;
+  await upsertFan(accountId, fanId, {}); // a fan who never wrote is only on the roster: now he has a chat, and it shows in the inbox
+  await store.saveScriptRun(newRun(accountId, fanId, next.id, Date.now() + (waitOf(next, 0) ?? 0), event));
+  return true;
+}
+
+const EXPIRY_CHECK_MS = 5 * 60_000;
+/** OFMAPI has no "subscription ended" event yet: the end date we know has passed, and OnlyFans confirms he did not renew. */
+export async function runExpiredScripts(now = Date.now()): Promise<number> {
+  const state = singleton("expiry-check", () => ({ at: 0 }));
+  if (now - state.at < EXPIRY_CHECK_MS) return 0;
+  state.at = now;
+  let started = 0;
+  for (const f of await store.freshlyExpired(now, 25)) {
+    if (f.username) {
+      const r = await (await apiFor(f.user_id)).fansSearch(f.account_id, f.username);
+      if (!r.ok) continue; // asked again at the next check
+      const until = Date.parse((r.body?.fans ?? []).find((x: any) => String(x?.id) === f.fan_id)?.subscriptionExpiresAt ?? "");
+      if (until > now) { // he renewed: the date we had was old
+        await upsertRoster(f.account_id, [{ id: f.fan_id, username: f.username, name: f.name, avatar: null, subscribedAt: f.subscribed_at, expiresAt: until }]);
+        continue;
+      }
+    }
+    if ((await markEventSeen(f.user_id, f.key, "subscription.expired")) && (await scriptOnEvent(f.account_id, f.fan_id, "expire"))) started++;
+  }
+  return started;
+}
+
+/** A script that thanks for a payment runs although that payment put the fan with a person. */
+const forRun = (run: store.ScriptRun, fan: Fan | undefined) => (fan && isPayment(run.event) ? { ...fan, mode: "assistant" as const } : fan);
 /** Sends the run's step (or drafts it, when the chat is on Draft) and sets up the next one. False = it could not, the script is over and Jazz should answer. */
 async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script: Item<"script">, w: Writer, fanWaits: boolean): Promise<boolean> {
   const { account_id: accountId, fan_id: fanId } = fan;
@@ -545,7 +619,8 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
   if (opt?.mode === "rewrite") {
     text = "";
     try {
-      const { decision, usage } = await decideReply(w.settings, fan, w.client?.small ? w.history.slice(-8) : w.history, w.profile.text + stepNudge(step) + (product ? attachNudge(product) : ""), "", null, w.client);
+      const seen = run.event && !run.step ? [...w.history, { source: "system", text: `[${EVENT_NOTE[run.event]}; he wrote nothing new, she texts him first]` } as Message] : w.history;
+      const { decision, usage } = await decideReply(w.settings, fan, w.client?.small ? seen.slice(-8) : seen, w.profile.text + stepNudge(step) + (product ? attachNudge(product) : ""), "", null, w.client);
       await store.recordUsage(accountId, usage.model, usage.input, usage.output);
       if (!decision.needs_human) text = polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: Math.max(w.profile.maxWords, 35) }).trim(); // room for the reaction and the step: cut at her usual length, only the reaction was left
     } catch (err) {
@@ -555,12 +630,13 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
     if (product && !text.toLowerCase().includes(product.name.trim().toLowerCase())) text = `I have something for you babe \u{1F618} ${product.name} for $${product.price}`; // the text of such a step is an instruction, it is never sent itself
     if (!text) return stop();
   }
-  if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) { await stop(); return true; } // a person took the chat meanwhile
+  if (!answers(await getAccount(accountId), forRun(run, await getFan(accountId, fanId))) || !(await creatorEnabled(accountId))) { await stop(); return true; } // a person took the chat meanwhile
   const id = await draftOrQueue(account, fan, text, w.settings, w.profile.prices, null, product);
   await store.takeScript(accountId, fanId, script.id);
   const step1 = run.step + 1;
   const unpaid = ((fan.last_paid_at ?? 0) > run.last_at ? 0 : run.unpaid) + (product ? 1 : 0);
-  const done = step1 >= script.data.steps.length || (!!script.data.exitOn && unpaid >= (script.data.exitLimit ?? 2));
+  const done = isPayment(run.event) || step1 >= script.data.steps.length || // after a payment the chat is a person's: one step, then they go on
+    (!!script.data.exitOn && unpaid >= (script.data.exitLimit ?? 2));
   const wait = done ? null : waitOf(script, step1);
   await store.saveScriptRun({ ...run, step: step1, run_at: wait === null ? null : Date.now() + wait, outbox_id: id, last_at: Date.now(), unpaid, done });
   return true;
@@ -590,7 +666,7 @@ async function runScriptSteps(): Promise<void> {
       const [account, fan, scripts, out] = await Promise.all([getAccount(accountId), getFan(accountId, fanId), liveScripts(accountId), run.outbox_id ? store.getOutboxItem(run.outbox_id) : undefined]);
       const script = scripts.find((s) => s.id === run.script_id);
       const wait = script ? (waitOf(script, run.step) ?? 0) : 0;
-      if (!account || !fan || !script || !answers(account, fan) || !(await creatorEnabled(accountId))) { await store.endScript(accountId, fanId); continue; }
+      if (!account || !fan || !script || !answers(account, forRun(run, fan)) || !(await creatorEnabled(accountId))) { await store.endScript(accountId, fanId); continue; }
       if (out && ["draft", "queued", "sending"].includes(out.status) && !expired(run, script)) { await store.scriptStepAt(accountId, fanId, Date.now() + (out.status === "draft" ? 60_000 : 5_000)); continue; }
       if (out?.status === "sent" && out.updated_at + wait > Date.now()) { await store.scriptStepAt(accountId, fanId, out.updated_at + wait); continue; }
       const history = await recentMessages(accountId, fanId, 30);
@@ -647,7 +723,7 @@ const holdsForPerson = (fan: Fan | undefined): fan is Fan => fan?.mode === "huma
 /** Why a reply or bump nobody approved must not go out now (the reason goes on the draft it becomes), or null when it may. What a person approved skips this. */
 export async function guardAuto(item: OutboxItem, account: Account): Promise<string | null> {
   const fan = await getFan(account.account_id, item.fan_id);
-  const on = item.campaign ? await bumpEnabled(account.account_id) : answers(account, holdsForPerson(fan) ? { ...fan, mode: "assistant" } : fan) && (await creatorEnabled(account.account_id));
+  const on = item.campaign ? await bumpEnabled(account.account_id) : answers(account, holdsForPerson(fan) || (fan && (await store.isThanksStep(item.id))) ? { ...fan, mode: "assistant" } : fan) && (await creatorEnabled(account.account_id));
   if (!on || (item.campaign ? account.bump_mode : replyMode(account, fan)) !== "auto") return "Auto-send was switched off while this waited.";
   if (account.auto_paused_at) return `Auto-send is paused: ${account.auto_pause_reason ?? "no reason given"}`;
   return guardText(item, account);
@@ -682,7 +758,7 @@ async function deliver(item: OutboxItem): Promise<void> {
   const reject = (why: string) => store.markStatus(item.id, "rejected", why);
   if (!account || !(await getConnection(account.user_id))) return reject("no OFMAPI key connected");
   const fan = await getFan(item.account_id, item.fan_id);
-  if (item.source === "assistant" && item.campaign !== "tip" && fan?.mode === "human") {
+  if (item.source === "assistant" && item.campaign !== "tip" && fan?.mode === "human" && !(await store.isThanksStep(item.id))) {
     const hold = !item.campaign && holdsForPerson(fan) && (item.approved_by !== null || (await recentMessages(item.account_id, item.fan_id, 1)).at(-1)?.source === "fan"); // pointless once a person answered him
     if (!hold) return reject("fan handed to human");
   }
@@ -850,6 +926,7 @@ export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
   await step("checks", async () => {
     await within(limitMs, runEscalations()).catch((err) => console.error("[worker] escalations:", err));
     await within(limitMs, runQuietBumps()).catch((err) => console.error("[worker] bumps:", err));
+    await within(limitMs, runExpiredScripts()).catch((err) => console.error("[worker] expired:", err));
   });
 }
 
@@ -884,9 +961,11 @@ export function startAssistant({ loop }: { loop: boolean }): void {
   bus.on("account:sent", async (accountId, fanId, msgId, text) => {
     if (!(await store.isOurMessage(accountId, fanId, msgId, text))) await recordHumanReply(accountId, fanId, msgId, text);
   });
-  bus.on("fan:online", (accountId, fanId) => bumpFan(accountId, fanId, "Online"));
-  bus.on("fan:paid", (accountId, fanId) => bumpFan(accountId, fanId, "Tipped"));
-  bus.on("fan:liked", (accountId, fanId) => bumpFan(accountId, fanId, "Engaged with a post"));
+  // a script first; when none starts, the bump of that moment
+  bus.on("fan:online", async (accountId, fanId) => void ((await scriptOnEvent(accountId, fanId, "online")) || (await bumpFan(accountId, fanId, "Online"))));
+  bus.on("fan:paid", async (accountId, fanId, what) => void ((await scriptOnEvent(accountId, fanId, what)) || (await bumpFan(accountId, fanId, "Tipped"))));
+  bus.on("fan:liked", async (accountId, fanId) => void ((await scriptOnEvent(accountId, fanId, "like")) || (await bumpFan(accountId, fanId, "Engaged with a post"))));
+  bus.on("fan:subscribed", async (accountId, fanId, again) => void (await scriptOnEvent(accountId, fanId, again ? "resubscribe" : "subscribe")));
   // A new post or story becomes a live update for 2 days, so the writer knows about it and the creator sees it in the list. Only that she posted: no caption is read.
   bus.on("account:posted", async (accountId, what) => {
     const now = Date.now();

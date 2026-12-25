@@ -9,13 +9,16 @@ const sends: { text: string; price?: number; media: number }[] = [];
 let reply = ""; // what the model writes; empty = its limit is used up
 let first = ""; // what it writes on the first call only, when set
 let calls = 0;
+let picks = 0; // the script the model says fits
+let endsAt = ""; // the end date OnlyFans gives for the fan
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   if (url.pathname.endsWith("/chat/completions")) {
     calls++;
     const text = first || reply;
     first = "";
-    return text ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply: text, summary: "", bio_field: "none" }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
+    return text ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply: text, summary: "", bio_field: "none", script: picks }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
   }
+  if (req.method === "GET" && url.pathname.endsWith("/fans") && url.searchParams.has("query")) return json(200, { fans: [{ id: 777, username: "u777", subscriptionExpiresAt: endsAt }] }), true;
   if (req.method === "GET" && /\/conversations\/777$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (req.method !== "POST" || !/\/conversations\/777\/messages$/.test(url.pathname)) return false;
   let raw = "";
@@ -39,7 +42,8 @@ const { defaultSettings } = await import("../../../src/features/accounts/schema.
 const creator = await import("../../../src/features/creator/service.ts");
 const inboxQ = await import("../../../src/features/inbox/queries.ts");
 const store = await import("../../../src/features/assistant/queries.ts");
-const { runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
+const inbox = await import("../../../src/features/inbox/service.ts");
+const { runExpiredScripts, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
 startAssistant({ loop: false });
 after(async () => {
   await fake.stop();
@@ -80,7 +84,8 @@ const drafts = () => db.all<{ id: string; text: string }>("SELECT id, text FROM 
 beforeEach(async () => {
   for (const t of ["outbox", "script_runs", "script_taken", "reply_jobs", "messages", "fans"]) await db.run(`DELETE FROM ${t}`);
   await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '777', 'u777', 'Sam')", [A]);
-  sends.length = 0; calls = 0; reply = first = "";
+  await db.run("DELETE FROM creator_items WHERE data->>'name' LIKE 'Event%'");
+  sends.length = 0; calls = 0; reply = first = ""; picks = 0; endsAt = "";
   await accounts.saveSettings(A, JSON.stringify({ ...defaultSettings("Script"), autoLimits: { delayMinSec: 0, delayMaxSec: 0, perDay: 200, perFanPerHour: 20 } }), true, "auto");
 });
 
@@ -237,4 +242,120 @@ test("the next version of a script comes only after its wait, and once", async (
   await tick();
   assert.equal(sends[3]!.text, reply);
   await creator.removeItem(A, second);
+});
+
+// ---- scripts that start on something the fan does, through the real webhook
+const event = (name: string, payload: Record<string, unknown> = {}) => inbox.handleWebhook(user.id, { event: name, event_id: `ev${++n}`, account_id: A, payload: { fan: { id: 777, username: "u777", name: "Sam" }, ...payload } }, `ev${n}`);
+const starts = async (startsOn: string, steps = [`${startsOn} one {name}`, `${startsOn} two`], stepOptions: object[] = steps.map(() => ({ mode: "exact" }))) => {
+  await creator.createItem(A, "script", true, { name: `Event ${startsOn}`, trigger: startsOn, startsOn, steps, stepOptions });
+  return (await creator.itemsOf(A, "script")).at(-1)!.id;
+};
+const mode = async () => (await inboxQ.getFan(A, "777"))!.mode;
+
+for (const [on, hook] of [["subscribe", "subscriptions.new"], ["resubscribe", "subscriptions.renewed"], ["online", "users.online"], ["like", "posts.liked"]] as const) {
+  test(`${hook} starts a "${on}" script: the first step by itself, the next after his answer, and only once`, async () => {
+    await starts(on);
+    await event(hook);
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [`${on} one Sam`]);
+    await says("hey");
+    await tick();
+    assert.equal(sends[1]!.text, `${on} two`);
+    await event(hook);
+    await tick();
+    assert.equal(sends.length, 2);
+  });
+}
+
+test("a new subscriber we never saw gets the script too, and shows up in the inbox", async () => {
+  await db.run("DELETE FROM fans");
+  await starts("subscribe");
+  await event("subscriptions.new", { price: 0, is_trial: false });
+  await tick();
+  assert.equal(sends[0]!.text, "subscribe one Sam");
+  assert.equal((await db.one<{ has_chat: boolean }>("SELECT has_chat FROM fans WHERE fan_id = '777'"))!.has_chat, true);
+});
+
+for (const [on, hook] of [["tip", "tips.received"], ["buy", "messages.ppv.unlocked"]] as const) {
+  test(`${hook} starts a "${on}" script: one step, and the chat is still a person's`, async () => {
+    await starts(on);
+    await event(hook, { amount: 20 });
+    assert.equal(await mode(), "human");
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [`${on} one Sam`]);
+    reply = "Jazz must not answer";
+    await says("you are welcome");
+    await tick();
+    assert.equal(sends.length, 1);
+    assert.equal(await mode(), "human");
+  });
+}
+
+test("a subscription that ended starts the script, only when OnlyFans says he did not renew", async () => {
+  await starts("expire");
+  const check = (later: number) => runExpiredScripts(Date.now() + later);
+  const ended = () => db.run("UPDATE fans SET has_chat = TRUE, expires_at = ?", [Date.now() - 60_000]);
+  await ended();
+  endsAt = new Date(Date.now() + 86_400_000).toISOString();
+  assert.equal(await check(3_600_000), 0); // he renewed
+  await ended();
+  endsAt = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(await check(7_200_000), 1);
+  await tick();
+  assert.deepEqual(sends.map((s) => s.text), ["expire one Sam"]);
+  assert.equal(await check(10_800_000), 0);
+});
+
+test("'Jazz decides': the script the writer picks starts instead of his reply; one the fan had, or a number that is none, does not", async () => {
+  const id = await starts("jazz", ["leg day? tell me more", "send me a gym selfie"]);
+  reply = "cool babe";
+  picks = 999_999;
+  await says("just back from the gym");
+  await tick();
+  picks = id;
+  await says("the gym was hard today");
+  await tick();
+  assert.deepEqual(sends.map((s) => s.text), ["cool babe", "leg day? tell me more"]);
+  await says("legs yes");
+  await tick();
+  assert.equal(sends[2]!.text, "send me a gym selfie");
+  reply = "you train a lot";
+  await says("gym again");
+  await tick();
+  assert.equal(sends[3]!.text, reply);
+});
+
+test("a rewritten first step works without any message of his", async () => {
+  await starts("subscribe", ["welcome him and ask what brought him here"], [{ mode: "rewrite" }]);
+  reply = "welcome babe, what brought you here? 😘";
+  await event("subscriptions.new");
+  await tick();
+  assert.equal(sends[0]!.text, reply);
+});
+
+test("he did not write first, so: not in a chat that is going on, not with Jazz off or a person there, not while a draft waits, and a draft on Draft", async () => {
+  await starts("online");
+  await starts("subscribe");
+  await inboxQ.addMessage(A, "777", "in", "fan", "hey", { ofId: "q1", createdAt: Date.now() - 3_600_000 });
+  await event("users.online");
+  await tick();
+  assert.equal(sends.length, 0, "we spoke an hour ago");
+
+  await db.run("DELETE FROM messages");
+  await db.run("UPDATE fans SET mode = 'human'");
+  await event("users.online");
+  await event("subscriptions.new");
+  await db.run("UPDATE fans SET mode = 'assistant'");
+  await accounts.saveSettings(A, (await accounts.getAccount(A))!.settings, false, "auto");
+  await event("subscriptions.new");
+  await tick();
+  assert.equal(sends.length, 0);
+
+  await accounts.saveSettings(A, (await accounts.getAccount(A))!.settings, true, "draft");
+  await event("subscriptions.new");
+  await tick();
+  assert.deepEqual([(await drafts()).map((d) => d.text), sends.length], [["subscribe one Sam"], 0]);
+  await event("users.online");
+  await tick();
+  assert.equal((await drafts()).length, 1);
 });

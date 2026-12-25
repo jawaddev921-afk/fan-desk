@@ -79,14 +79,14 @@ export async function delayReplyIfPending(accountId: string, fanId: string, dela
 }
 
 // ---- scripts: where each chat is in one
-export type ScriptRun = { account_id: string; fan_id: string; script_id: number; step: number; run_at: number | null; outbox_id: string | null; last_at: number; unpaid: number; done: boolean };
+export type ScriptRun = { account_id: string; fan_id: string; script_id: number; step: number; run_at: number | null; outbox_id: string | null; last_at: number; unpaid: number; done: boolean; event: string | null };
 
 export const scriptRun = (accountId: string, fanId: string) => db.one<ScriptRun>("SELECT * FROM script_runs WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
 export const saveScriptRun = (r: ScriptRun) =>
   db.run(
-    `INSERT INTO script_runs (account_id, fan_id, script_id, step, run_at, outbox_id, last_at, unpaid, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (account_id, fan_id) DO UPDATE SET script_id = excluded.script_id, step = excluded.step, run_at = excluded.run_at, outbox_id = excluded.outbox_id, last_at = excluded.last_at, unpaid = excluded.unpaid, done = excluded.done`,
-    [r.account_id, r.fan_id, r.script_id, r.step, r.run_at, r.outbox_id, r.last_at, r.unpaid, r.done],
+    `INSERT INTO script_runs (account_id, fan_id, script_id, step, run_at, outbox_id, last_at, unpaid, done, event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (account_id, fan_id) DO UPDATE SET script_id = excluded.script_id, step = excluded.step, run_at = excluded.run_at, outbox_id = excluded.outbox_id, last_at = excluded.last_at, unpaid = excluded.unpaid, done = excluded.done, event = excluded.event`,
+    [r.account_id, r.fan_id, r.script_id, r.step, r.run_at, r.outbox_id, r.last_at, r.unpaid, r.done, r.event],
   );
 export const endScript = (accountId: string, fanId: string) => db.run("DELETE FROM script_runs WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
 export const scriptStepAt = (accountId: string, fanId: string, at: number) => db.run("UPDATE script_runs SET run_at = ? WHERE account_id = ? AND fan_id = ?", [at, accountId, fanId]);
@@ -107,6 +107,30 @@ export async function resetScripts(accountId: string, fanId: string): Promise<vo
   await db.run("DELETE FROM script_taken WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
 }
 export const isScriptStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ?", [outboxId]));
+
+/** The thank-you of a script that starts on a tip or a purchase: the payment put him with a person, and this one step may still go out. */
+export const isThanksStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ? AND event IN ('tip', 'buy')", [outboxId]));
+/** Whether a script may write to a fan who did not write first: nothing of ours waits for him, nothing was said for `gapMs`, and no bump or script reached him within `cooldownMs`. */
+export const mayWriteFirst = async (accountId: string, fanId: string, gapMs: number, cooldownMs: number): Promise<boolean> => {
+  const now = Date.now();
+  return !(await db.one(
+    `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM outbox WHERE account_id = ? AND fan_id = ? AND (status IN ('draft', 'queued', 'sending') OR (campaign IS NOT NULL AND status <> 'rejected' AND created_at > ?)))
+       OR EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND fan_id = ? AND source <> 'system' AND created_at > ?)
+       OR EXISTS (SELECT 1 FROM script_taken WHERE account_id = ? AND fan_id = ? AND at > ?)`,
+    [accountId, fanId, now - cooldownMs, accountId, fanId, now - gapMs, accountId, fanId, now - cooldownMs],
+  ));
+};
+/** Chat fans whose subscription ran out in the last day, of accounts with a live script for that, and not looked at yet. `key` marks one as looked at. */
+export const freshlyExpired = (now: number, limit: number) =>
+  db.all<{ account_id: string; fan_id: string; user_id: number; username: string | null; name: string | null; subscribed_at: number | null; key: string }>(
+    `SELECT f.account_id, f.fan_id, a.user_id, f.username, f.name, f.subscribed_at, k.key FROM fans f JOIN accounts a ON a.account_id = f.account_id
+     CROSS JOIN LATERAL (SELECT 'expired:' || f.account_id || ':' || f.fan_id || ':' || f.expires_at AS key) k
+     WHERE f.has_chat AND f.mode = 'assistant' AND f.expires_at > ? AND f.expires_at <= ? AND (a.ai_enabled = 1 OR f.ai_on)
+       AND EXISTS (SELECT 1 FROM creator_items i WHERE i.account_id = f.account_id AND i.kind = 'script' AND i.live = 1 AND i.data->>'startsOn' = 'expire')
+       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = a.user_id AND e.idempotency_key = k.key)
+     ORDER BY f.expires_at DESC LIMIT ?`,
+    [now - DAY, now, limit],
+  );
 
 /** The fan went to a human: forget the pending reply and the running script, and reject the AI's unsent drafts. */
 export async function cancelAssistantWork(accountId: string, fanId: string): Promise<void> {
@@ -236,7 +260,12 @@ export async function autoSentSince(accountId: string, since: number, bumps: boo
 
 /** Sends of this account that went wrong since this time (failed, unknown, or waiting for a retry): the circuit breaker counts these. */
 export async function recentSendTrouble(accountId: string, since: number): Promise<number> {
-  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND updated_at > ? AND (status IN ('failed', 'unknown') OR (status = 'queued' AND attempts > 0))", [accountId, since]);
+  const row = await db.one<{ n: number }>(
+    // OnlyFans refuses a message to a fan whose subscription ended (unless she follows him): that says nothing about the connection
+    `SELECT COUNT(*) AS n FROM outbox o WHERE account_id = ? AND updated_at > ? AND (status IN ('failed', 'unknown') OR (status = 'queued' AND attempts > 0))
+       AND NOT (status = 'failed' AND EXISTS (SELECT 1 FROM fans f WHERE f.account_id = o.account_id AND f.fan_id = o.fan_id AND f.expires_at < ?))`,
+    [accountId, since, Date.now()],
+  );
   return row!.n;
 }
 

@@ -513,7 +513,7 @@ test("a purchase starts the upsell script even while the welcome script is waiti
   sim = advance(sim, c, 5 * MIN).sim;
   assert.ok(texts(sim).some((t) => t.startsWith("omg thank you babe")), texts(sim).join(" | ")); // the upsell script's first step went out
   const again = fire(sim, c, { t: "buy", amount: 5 }); // a second purchase while the upsell script itself waits: it is not restarted over itself
-  assert.ok(again.entries.map((e) => e.text).join(" | ").includes("not started: another script is running"));
+  assert.ok(again.entries.map((e) => e.text).join(" | ").includes("not started: this fan has been through it"));
 });
 
 test("a thank-you that names the set he just bought does not attach it again: its offer is the next set he has not been offered", () => {
@@ -563,4 +563,10 @@ test("the simulator starts a script by the fan's words once, and not for a set s
   assert.match(log(sim), /Script "S70" started/);
   sim = advance(fire(sim, c, { t: "message", text: "got any pics?" }), c, 5 * MIN).sim;
   assert.match(log(sim), /has been through it/);
+});
+
+test("a keyword counts as a whole word, and 'show me more' asks for content", async () => {
+  const { asksForContent, keywordHit } = await import("../../../src/features/creator/schema.ts");
+  assert.deepEqual(["what is this", "Hi babe", "any discounts?", "too  expensive!"].map((t) => keywordHit(["hi", "discount", "too expensive"], t)), [false, true, true, true]);
+  assert.deepEqual(["show me more", "send me something", "got any videos?", "send me more info", "show me love"].map(asksForContent), [true, true, true, false, false]);
 });

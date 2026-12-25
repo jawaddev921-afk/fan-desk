@@ -7,7 +7,7 @@ import { setAiEnabled } from "../accounts/queries.ts";
 import { apiFor, requireWriter, setOnlineEvents } from "../accounts/service.ts";
 import { rateLimit } from "../auth/service.ts";
 import * as q from "./queries.ts";
-import { getAccount } from "../accounts/queries.ts";
+import { getAccount, getConnection } from "../accounts/queries.ts";
 import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
@@ -68,7 +68,7 @@ export async function updateFlags(ownerUserId: number, accountId: string, patch:
   const was = flags.enabled && flags.bump, is = next.enabled && next.bump;
   if (is && !was) await setOnlineEvents(ownerUserId, true); // first: if OFMAPI refuses, the switch stays off and the screen says why
   await q.saveFlags(accountId, next);
-  if (was && !is && !(await q.bumpAccountIds(ownerUserId)).length) await setOnlineEvents(ownerUserId, false).catch(() => {}); // events nobody listens to do no harm
+  if (was && !is && !(await q.wantsOnline(ownerUserId))) await setOnlineEvents(ownerUserId, false).catch(() => {}); // events nobody listens to do no harm
 }
 
 // ---- items
@@ -79,12 +79,21 @@ async function checkLimit(accountId: string, kind: ItemKind, live: boolean, data
   if (kind === "update" && live && (data as ItemData["update"]).endsAt > Date.now() && (await q.activeUpdates(accountId, id)) >= MAX_LIVE_UPDATES)
     throw new HttpError(400, `You can have up to ${MAX_LIVE_UPDATES} active live updates at a time.`);
 }
+/** A script that starts on something a fan does needs OFMAPI to tell us: asked for before it goes live, so a refusal is seen on the screen and the script is not saved as running. */
+async function listenFor(accountId: string, script: ItemData["script"]): Promise<void> {
+  if (!["subscribe", "resubscribe", "online", "like", "tip", "buy"].includes(script.startsOn ?? "")) return;
+  const account = await getAccount(accountId);
+  const conn = account && (await getConnection(account.user_id));
+  if (conn) await setOnlineEvents(account.user_id, conn.online_events || script.startsOn === "online"); // also brings an older webhook up to today's events
+}
 export async function createItem(accountId: string, kind: ItemKind, live: boolean, data: unknown): Promise<void> {
   await checkLimit(accountId, kind, live, data);
+  if (kind === "script" && live) await listenFor(accountId, data as ItemData["script"]);
   await q.addItem(accountId, kind, live, data);
 }
 export async function saveItem(accountId: string, id: number, kind: ItemKind, live: boolean, data: unknown): Promise<void> {
   await checkLimit(accountId, kind, live, data, id);
+  if (kind === "script" && live) await listenFor(accountId, data as ItemData["script"]);
   if (!(await q.updateItem(accountId, id, kind, live, data))) throw new HttpError(404, "Not found");
 }
 export async function removeItem(accountId: string, id: number): Promise<void> {
@@ -363,7 +372,7 @@ export async function writerContext(accountId: string, focus?: string, limits?: 
       customSamples: samples.map((x) => ({ id: x.id, title: x.data.title, fan: x.data.fan })),
       updates: updates.filter((u) => u.live && u.data.endsAt > now).map((u) => u.data.content),
       products: live.map((p) => p.data),
-      scripts: scripts.filter((x) => x.live && (x.data.startsOn ?? "jazz") === "jazz").map((x) => x.data), // the others are sent step by step (runScript in assistant): as a hint too, the writer mixes their steps up
+      scripts: scripts.filter((x) => x.live && (x.data.startsOn ?? "jazz") === "jazz").map((x) => ({ id: x.id, name: x.data.name, trigger: x.data.trigger })), // the writer only picks one; the steps are sent one by one (assistant), like those of the others
       focus,
       typicalWords: typical ?? undefined,
       // a small local model reads about 35 tokens a second on a CPU: a shorter profile is the difference between 15 and 60 seconds
@@ -399,6 +408,11 @@ export type BumpTrigger = (typeof BUMP_TRIGGERS)[number];
 /** The switch of each trigger in Advanced Settings ("Gone quiet" has none: the message itself is live or not). */
 const TRIGGER_SWITCH: Partial<Record<BumpTrigger, keyof Advanced["triggers"]>> = { Online: "online", Tipped: "purchase", "Engaged with a post": "engage" };
 
+/** How long a chat must be quiet, and how long to wait after another message of this kind, before we write to a fan who did not write first (Advanced Settings). */
+export async function quietRules(accountId: string): Promise<{ gapMs: number; cooldownMs: number }> {
+  const adv = cleanAdvanced((await q.bioRowOf(accountId)).advanced);
+  return { gapMs: adv.noBumpHours * 3_600_000, cooldownMs: adv.bumpCooldownDays * 24 * 3_600_000 };
+}
 /** The live bumps of one trigger and the account's rules for who may get one, or null when none may start (a switch is off, or there is no such bump). */
 export async function bumpsOf(accountId: string, trigger: BumpTrigger) {
   const row = await q.bioRowOf(accountId);

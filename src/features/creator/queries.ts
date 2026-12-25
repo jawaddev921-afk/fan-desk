@@ -24,6 +24,10 @@ export const saveFlags = (accountId: string, flags: BioRow["flags"]) => upsert("
 export const bumpAccountIds = (ownerId: number | null = null) =>
   db.all<{ account_id: string }>("SELECT b.account_id FROM creator_bio b JOIN accounts a ON a.account_id = b.account_id WHERE (b.flags->>'enabled')::boolean AND (b.flags->>'bump')::boolean AND (?::int IS NULL OR a.user_id = ?)", [ownerId, ownerId]).then((r) => r.map((x) => x.account_id));
 
+/** Whether any account of this owner still needs "a fan came online": it bumps fans, or a live script starts on it. */
+export const wantsOnline = async (ownerId: number) =>
+  (await bumpAccountIds(ownerId)).length > 0 || !!(await db.one("SELECT 1 AS x FROM creator_items i JOIN accounts a ON a.account_id = i.account_id WHERE a.user_id = ? AND i.kind = 'script' AND i.live = 1 AND i.data->>'startsOn' = 'online'", [ownerId]));
+
 type ItemRow = { id: number; live: number; data: unknown };
 export const itemsOf = (accountId: string, kind: ItemKind) => db.all<ItemRow>("SELECT id, live, data FROM creator_items WHERE account_id = ? AND kind = ? ORDER BY id", [accountId, kind]);
 export const addItem = (accountId: string, kind: ItemKind, live: boolean, data: unknown) =>

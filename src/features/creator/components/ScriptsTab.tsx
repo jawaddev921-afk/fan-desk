@@ -34,6 +34,15 @@ const STARTS: { value: ScriptStart; label: string }[] = [
   { value: "expire", label: "A subscription expires" },
 ];
 
+/** What the person who picks this start should know. */
+const START_NOTE: Partial<Record<ScriptStart, string>> = {
+  online: "Only in a chat that has been quiet for the time set for bumps in Advanced Settings.",
+  like: "Only in a chat that has been quiet for the time set for bumps in Advanced Settings.",
+  tip: "A payment puts the chat with a person, so only the first step goes out.",
+  buy: "A payment puts the chat with a person, so only the first step goes out.",
+  expire: "OnlyFans only delivers this when she follows the fan, or he can still be messaged.",
+};
+
 function ScriptEditor({ draft, creator, products, onSave, onClose }: { draft: Draft; creator: string; products: Item<"product">[]; onSave: (d: Draft) => Promise<boolean>; onClose: () => void }) {
   const { setFlash } = useSession();
   const [d, setD] = useState<Script>(draft.data);
@@ -60,9 +69,10 @@ function ScriptEditor({ draft, creator, products, onSave, onClose }: { draft: Dr
       <Row icon={<UserIcon />} title="Creator" hint="Choose the creator this script belongs to."><input aria-label="Creator" readOnly value={creator} /></Row>
       <Row icon={<ListIcon />} title="Script Name"><input aria-label="Script name" autoFocus placeholder='e.g. "New Fans", "Gym Fan Intro", "Feet Lovers Night Flow"' value={d.name} onChange={(e) => set({ name: e.target.value })} /></Row>
       <Row icon={<FileTextIcon />} title="Trigger" hint="Define when this script should start."><textarea aria-label="Trigger" placeholder={`e.g. 'Fan mentions the gym', 'New subscriber after 7 days', 'Nighttime in creator's timezone'`} value={d.trigger} onChange={(e) => set({ trigger: e.target.value })} /></Row>
-      <Row icon={<SparkIcon />} title="Starts by itself" hint="Start the script on an event or on keywords. 'Jazz decides' only gives Jazz the trigger text.">
+      <Row icon={<SparkIcon />} title="Starts by itself" hint="Start the script on an event or on keywords. 'Jazz decides': Jazz starts it when the fan's message fits the trigger text.">
         <Select ariaLabel="Starts by itself" value={d.startsOn ?? "jazz"} options={STARTS.map((x) => ({ value: x.value, label: x.label }))} onChange={(v) => set({ startsOn: v as ScriptStart })} />
         {d.startsOn === "keywords" && <input aria-label="Keywords" placeholder="Keywords, comma separated: e.g. too expensive, discount, cheaper" value={kwText} onChange={(e) => setKwText(e.target.value)} />}
+        {START_NOTE[d.startsOn ?? "jazz"] && <p className="muted">{START_NOTE[d.startsOn ?? "jazz"]}</p>}
       </Row>
       {d.versionOf !== undefined && <Row icon={<HourglassIcon />} title="Wait After the Version Before" hint="This is a next version: a fan who went through the one before gets it only after this many days."><span className="num-field"><input type="number" min={1} max={365} aria-label="Days after the version before" value={d.gapDays ?? 7} onChange={(e) => set({ gapDays: Math.min(365, Math.max(1, Math.round(Number(e.target.value)))) })} /><span className="muted">days</span></span></Row>}
       <Row icon={<HourglassIcon />} title="Expiration Time" hint="If the fan disappears for longer than this time, the script will expire and Jazz will switch back to her default mode."><span className="num-field"><input type="number" min={0} step="0.5" aria-label="Expiration time" value={d.expiresHours ?? 6} onChange={(e) => set({ expiresHours: Math.max(0, Number(e.target.value)) })} /><span className="muted">hours</span></span></Row>
@@ -148,7 +158,7 @@ export function ScriptsTab({ accountId, creator, changed }: { accountId: string;
               <td><input type="checkbox" role="switch" aria-label="Live" checked={s.live} onChange={(e) => void setLive(s, e.target.checked)} /></td>
               <td className="row-actions">
                 <button onClick={() => setDraft({ id: s.id, live: s.live, data: s.data })}>Edit</button>
-                {(s.data.startsOn === "keywords" || s.data.startsOn === "content") && <button onClick={() => void nextVersion(s)}>Make next version</button>}
+                <button onClick={() => void nextVersion(s)}>Make next version</button>
                 <button className="danger" onClick={() => void confirm(`Delete "${s.data.name}"?`).then((ok) => void (ok && remove(s.id)))}>Delete</button>
               </td>
             </tr>

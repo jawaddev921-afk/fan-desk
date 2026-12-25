@@ -77,7 +77,7 @@ async function recordPayment(account: Account, fanId: string, kind: "tip" | "PPV
   await addMessage(account.account_id, fanId, "in", "system", `[${kind} $${amount}]`);
   await setFanMode(account.account_id, fanId, "human", `${kind} $${amount}`);
   await rescore(account.account_id, fanId);
-  if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId); // the "Tipped" bump; a person who already had the chat thanks him
+  if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId, kind === "tip" ? "tip" : "buy"); // the "Tipped" bump; a person who already had the chat thanks him
 }
 
 
@@ -695,6 +695,18 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
       // A fan we do not know yet joins the roster, not the inbox: a like is not a chat.
       if (!(await getFan(accountId, String(fanId)))) await upsertRoster(accountId, [{ id: String(fanId), username: who.username ?? null, name: who.name ?? null, avatar: null, subscribedAt: null, expiresAt: null }]);
       await bus.emit("fan:liked", accountId, String(fanId));
+      break;
+    }
+
+    case "subscriptions.new":
+    case "subscriptions.renewed": { // renewed = "a former subscriber subscribed again", not the monthly renewal
+      // shortcut: OFMAPI's docs name `fan`, `price` and `is_trial`; no real delivery has been captured yet, so the payload is logged until one is.
+      console.info(`webhook ${event}`, JSON.stringify(p).slice(0, 1500));
+      const who = p.fan ?? p.user ?? {};
+      const fanId = who.id ?? p.user_id;
+      if (!isFanId(fanId)) break;
+      await upsertRoster(accountId, [{ id: String(fanId), username: who.username ?? null, name: who.name ?? null, avatar: null, subscribedAt: Date.now(), expiresAt: null }]);
+      await bus.emit("fan:subscribed", accountId, String(fanId), event === "subscriptions.renewed");
       break;
     }
 

@@ -13,7 +13,7 @@ import { accountForMember, accessibleAccounts, accessibleAccount, countImportCal
 import { defaultSettings } from "./schema.ts";
 
 /** Events we ask OFMAPI to deliver. The inbox feature knows how to handle each of them. */
-const WEBHOOK_EVENTS = ["messages.received", "messages.sent", "messages.ppv.unlocked", "tips.received", "users.typing", "accounts.session_expired", "posts.created", "stories.created", "posts.liked"];
+const WEBHOOK_EVENTS = ["messages.received", "messages.sent", "messages.ppv.unlocked", "tips.received", "users.typing", "accounts.session_expired", "posts.created", "stories.created", "posts.liked", "subscriptions.new", "subscriptions.renewed"];
 const eventsFor = (online: boolean) => (online ? [...WEBHOOK_EVENTS, "users.online"] : WEBHOOK_EVENTS);
 
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]+$/;
@@ -131,7 +131,7 @@ export async function registerWebhook(userId: number) {
 }
 
 /**
- * Starts or stops "a fan came online" on the owner's webhook. It arrives once per visit of every fan, so it is only asked for while an account bumps fans.
+ * Starts or stops "a fan came online" on the owner's webhook. It arrives once per visit of every fan, so it is only asked for while an account bumps fans or has a script that starts on it.
  * This also brings a webhook registered by an older version up to today's list of events. Without a webhook the wish is kept for when one is registered.
  */
 export async function setOnlineEvents(userId: number, on: boolean): Promise<void> {

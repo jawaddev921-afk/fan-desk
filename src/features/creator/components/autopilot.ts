@@ -10,7 +10,7 @@ export type SimFan = { name: string; spend: number; subscribedDays: number; tags
 export type Entry = { id: number; at: number; kind: "fan" | "jazz" | "draft" | "system"; text: string; tag?: string; price?: number; media?: number; items?: { id: string; type: string }[]; unlocked?: boolean; unsent?: boolean; note?: string; chatter?: boolean };
 type Turn = { from: "fan" | "creator"; text: string };
 export type Ask = { kind: "reply" | "followup" | "step"; turns: Turn[]; instruction?: string; run?: number };
-export type Answer = { reply: string; needsHuman: boolean; reason: string };
+export type Answer = { reply: string; needsHuman: boolean; reason: string; script?: number };
 type JobKind = "calm" | "reply" | "followup" | "bump" | "ppv" | "unsend" | "step" | "open" | "script";
 type Job = { id: number; at: number; thanks?: number; kind: JobKind; ref?: number; run?: number; node?: string; bump?: number; phase?: number };
 type ScriptRun = { id: number; script: number; name: string; step: number; waitingReply: boolean; lastAt: number; unpaid: number; done: boolean };
@@ -186,18 +186,17 @@ function startBump(s: Sim, cfg: SimConfig, trigger: string) {
 // A script whose start comes while a person has the chat (money moved, escalation) offers its first step as a draft for that person.
 type ScriptStart = NonNullable<Item<"script">["data"]["startsOn"]>;
 const activeScript = (s: Sim) => (s.scriptRuns ?? []).find((r) => !r.done);
-function startScripts(s: Sim, cfg: SimConfig, on: ScriptStart, text = ""): boolean {
+function startScripts(s: Sim, cfg: SimConfig, on: ScriptStart, text = "", id = 0): boolean {
   if (!cfg.enabled || !cfg.handleChats) return false;
-  const fits = (cfg.scripts ?? []).filter((x) => x.live && x.data.startsOn === on && x.data.steps.length && (on !== "keywords" || keywordHit(x.data.keywords, text)));
+  const fits = (cfg.scripts ?? []).filter((x) => x.live && (x.data.startsOn ?? "jazz") === on && (!id || x.id === id) && x.data.steps.length && (on !== "keywords" || keywordHit(x.data.keywords, text)));
   if (on === "content" && !asksForContent(text)) return false;
-  // as in a real chat: the fan's words start a script once, its next version after a wait, and never for something she does not sell
-  const byWords = on === "keywords" || on === "content";
+  // as in a real chat: a script reaches a fan once, its next version after a wait, and never for something she does not sell
   const taken = new Map((s.scriptRuns ?? []).filter((r) => r.step > 0).map((r) => [r.script, r.lastAt]));
   const kind = on === "content" ? askedKind(text) : [];
   const sold = !kind.length || cfg.products.some((p) => p.live && fitsAsk(p.data, kind));
-  const sc = byWords ? fits.find((x) => sold && !taken.has(x.id) && !versionWaits(x, cfg.scripts ?? [], taken, s.now)) : fits[0];
+  const sc = fits.find((x) => sold && !taken.has(x.id) && !versionWaits(x, cfg.scripts ?? [], taken, s.now));
   if (!sc) {
-    if (byWords && fits.length) sys(s, sold ? `Script "${fits[0]!.data.name}" not started: this fan has been through it` : `Script "${fits[0]!.data.name}" not started: no set fits "${kind.join(" ")}"`);
+    if (fits.length) sys(s, sold ? `Script "${fits[0]!.data.name}" not started: this fan has been through it` : `Script "${fits[0]!.data.name}" not started: no set fits "${kind.join(" ")}"`);
     return false;
   }
   const running = activeScript(s);
@@ -471,6 +470,7 @@ export function deliver(sim: Sim, cfg: SimConfig, ask: Ask, a: Answer, autopilot
   const s = copy(sim);
   s.waiting = false;
   if (a.needsHuman) { escalate(s, a.reason || "the writer asked for help"); syncTags(s, cfg); return s; }
+  if (a.script && ask.kind === "reply" && !activeScript(s) && startScripts(s, cfg, "jazz", "", a.script)) return s; // Jazz saw that a script's trigger text fits
   if (!a.reply.trim() && ask.instruction?.startsWith("The fan just paid")) a = { ...a, reply: "thank you so much babe \u{1F618}" }; // a payment is never left unanswered, even when the writer comes back empty
   if (!a.reply.trim() && ask.kind !== "step") { sys(s, "The writer wrote nothing (treated as spam)"); return s; }
   if (ask.kind === "step") {

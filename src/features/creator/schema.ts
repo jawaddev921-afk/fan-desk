@@ -621,7 +621,7 @@ const FACT_ASKS: [RegExp, string[]][] = [
 export const asksAboutHer = (text: string) => FACT_ASKS.slice(0, -2).some(([re]) => re.test(text));
 const list = (items: string[]) => items.map((x) => `- ${x}`).join("\n");
 
-export function buildWriterContext(i: { bio: BioValues; train: Record<string, string>; customSamples: { id: number; title: string; fan: string[] }[]; updates: string[]; products: { name: string; price: number; description: string; tags: string[]; progression: number }[]; scripts?: { name: string; trigger: string; steps: string[] }[]; maxExamples?: number; maxChars?: number; focus?: string; typicalWords?: number }): string {
+export function buildWriterContext(i: { bio: BioValues; train: Record<string, string>; customSamples: { id: number; title: string; fan: string[] }[]; updates: string[]; products: { name: string; price: number; description: string; tags: string[]; progression: number }[]; scripts?: { id: number; name: string; trigger: string }[]; maxExamples?: number; maxChars?: number; focus?: string; typicalWords?: number }): string {
   const maxChars = i.maxChars ?? 24000;
   const big = maxChars > 12000; // a large model reads the whole profile; a small one (local, or the free demo) gets a shorter one
   const b = i.bio;
@@ -681,7 +681,7 @@ export function buildWriterContext(i: { bio: BioValues; train: Record<string, st
 
   if (i.scripts?.length) {
     const fitting = mostRelevant(i.scripts.map((x) => ({ ...x, fan: [x.trigger, x.name] })), i.focus, big ? 4 : 2);
-    out.push("Scripts she uses (when the chat matches a script's trigger, follow its steps in order, in her voice, one step at a time):\n" + list(fitting.map((x) => `${x.name} - starts when: ${x.trigger}. Steps: ${x.steps.map((st, n) => `${n + 1}) ${st}`).join(" ")}`)));
+    out.push("Scripts she can start. When the fan's last message clearly fits what comes after 'starts when', put that script's number in `script` (her saved messages are then sent for her); if none clearly fits, `script` is 0. Write your normal reply either way and never mention a script:\n" + list(fitting.map((x) => `[${x.id}] ${x.name} - starts when: ${x.trigger}`)));
   }
 
 
@@ -834,9 +834,11 @@ const CUSTOM_RX = /\b(custom|personali[sz]ed (video|vid|pic|photo)|make (me )?(a
 export const isCustomRequest = { test: (t: string) => CUSTOM_RX.test(t) };
 
 /** What starts a script from a fan's message: one of its keywords, or him asking for something to buy (a custom request is a person's). Used by the simulator and by real chats. */
-export const keywordHit = (keywords: string[] | undefined, text: string) => (keywords ?? []).some((k) => k.trim() && text.toLowerCase().includes(k.trim().toLowerCase()));
+export const keywordHit = (keywords: string[] | undefined, text: string) => (keywords ?? []).some((k) => k.trim() && new RegExp(`(?<![\\p{L}\\p{N}])${k.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}s?(?![\\p{L}\\p{N}])`, "iu").test(text)); // whole words: "hi" is not in "this"
 export const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|content|bundle|menu)\b/i;
-export const asksForContent = (text: string) => BUYING.test(text) && !isCustomRequest.test(text);
+/** "Show me more", "send me something": he wants to see something without a word for it. */
+const ASKS_MORE = /\b(show|send) me (some ?(thing|more)|sth|smth|more)\b(?! (about|info|details|time))/i;
+export const asksForContent = (text: string) => (BUYING.test(text) || ASKS_MORE.test(text)) && !isCustomRequest.test(text);
 
 const PLAIN_ASK = new Set(nameWords("a an the and or of on in with for to from at by is are was do does did have has had got get getting give send sent sending show showing see seen look looking want wanna wants need like love would could can may will let lets know tell ask buy buying bought purchase sell selling sale much many how what whats which when where who why there here any some something anything else more other another new latest newest today tonight now later again also just only still really please pls plz thanks thank babe baby bby hey hello hun honey sexy hot hottest naughty spicy nice good great best beautiful gorgeous cute amazing favorite favourite dirty nude nudes you your yours youre u ur me my mine myself i im id ive it its that this these those them one ones all available cost costs price prices priced pic pics picture pictures photo photos video videos vid vids clip clips content media stuff set sets bundle bundles menu ppv unlock exclusive full long short free cheap about yes yeah yep ok okay so then if but not no dont wow omg lol haha"));
 /** What in particular he asks for ("got any pics in heels?" = heel); empty for a plain "got any pics?". A word we do not know counts as particular: then no wrong set goes out, Jazz answers. */
