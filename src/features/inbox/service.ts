@@ -75,7 +75,9 @@ async function recordPayment(account: Account, fanId: string, kind: "tip" | "PPV
   const before = await getFan(account.account_id, fanId);
   await markPaid(account.account_id, fanId);
   await addMessage(account.account_id, fanId, "in", "system", `[${kind} $${amount}]`);
-  await setFanMode(account.account_id, fanId, "human", `${kind} $${amount}`);
+  const keep = { jazz: false };
+  if (before?.mode === "assistant") await bus.emit("fan:paying", account.account_id, fanId, keep); // "Keep Jazz on after a payment"
+  if (!keep.jazz) await setFanMode(account.account_id, fanId, "human", `${kind} $${amount}`);
   await rescore(account.account_id, fanId);
   if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId, kind === "tip" ? "tip" : "buy"); // the "Tipped" bump; a person who already had the chat thanks him
 }

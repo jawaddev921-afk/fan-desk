@@ -86,6 +86,17 @@ async function listenFor(accountId: string, script: ItemData["script"]): Promise
   const conn = account && (await getConnection(account.user_id));
   if (conn) await setOnlineEvents(account.user_id, conn.online_events || script.startsOn === "online"); // also brings an older webhook up to today's events
 }
+const EVENTS_CHECK_MS = 6 * 3_600_000;
+/** Scripts saved before their events were asked for: brings the webhook up to date by itself, at the start and every few hours. */
+export async function syncScriptEvents(now = Date.now()): Promise<void> {
+  const state = singleton("script-events", () => ({ at: 0 }));
+  if (now - state.at < EVENTS_CHECK_MS) return;
+  state.at = now;
+  for (const o of await q.scriptEventOwners()) {
+    const conn = await getConnection(o.user_id);
+    if (conn?.webhook_id) await setOnlineEvents(o.user_id, conn.online_events || o.online).catch((err) => console.error("[worker] script events:", err));
+  }
+}
 export async function createItem(accountId: string, kind: ItemKind, live: boolean, data: unknown): Promise<void> {
   await checkLimit(accountId, kind, live, data);
   if (kind === "script" && live) await listenFor(accountId, data as ItemData["script"]);
@@ -413,6 +424,8 @@ export async function quietRules(accountId: string): Promise<{ gapMs: number; co
   const adv = cleanAdvanced((await q.bioRowOf(accountId)).advanced);
   return { gapMs: adv.noBumpHours * 3_600_000, cooldownMs: adv.bumpCooldownDays * 24 * 3_600_000 };
 }
+/** "Keep Jazz on after a payment" (Advanced Settings, off by default). */
+export const jazzAfterPayment = async (accountId: string) => cleanAdvanced((await q.bioRowOf(accountId)).advanced).afterPayment === "jazz";
 /** The live bumps of one trigger and the account's rules for who may get one, or null when none may start (a switch is off, or there is no such bump). */
 export async function bumpsOf(accountId: string, trigger: BumpTrigger) {
   const row = await q.bioRowOf(accountId);

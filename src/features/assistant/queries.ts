@@ -108,8 +108,8 @@ export async function resetScripts(accountId: string, fanId: string): Promise<vo
 }
 export const isScriptStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ?", [outboxId]));
 
-/** The thank-you of a script that starts on a tip or a purchase: the payment put him with a person, and this one step may still go out. */
-export const isThanksStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ? AND event IN ('tip', 'buy')", [outboxId]));
+/** The thank-you of a script that starts on a tip or a purchase: the payment put him with a person, and this one step (the first) may still go out. */
+export const isThanksStep = async (outboxId: string) => !!(await db.one("SELECT 1 AS x FROM script_runs WHERE outbox_id = ? AND event IN ('tip', 'buy') AND step <= 1", [outboxId]));
 /** Whether a script may write to a fan who did not write first: nothing of ours waits for him, nothing was said for `gapMs`, and no bump or script reached him within `cooldownMs`. */
 export const mayWriteFirst = async (accountId: string, fanId: string, gapMs: number, cooldownMs: number): Promise<boolean> => {
   const now = Date.now();

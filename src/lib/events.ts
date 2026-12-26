@@ -16,7 +16,9 @@ type Events = {
   "account:sent": [accountId: string, fanId: string, msgId: string | null, text: string];
   /** A fan came online on OnlyFans (from the webhook, only while an account bumps fans). */
   "fan:online": [accountId: string, fanId: string];
-  /** A fan who was with Jazz tipped or bought; the chat is already with a person now. */
+  /** A fan who is with Jazz just paid: `keep.jazz` set to true leaves the chat with Jazz, else a person gets it. */
+  "fan:paying": [accountId: string, fanId: string, keep: { jazz: boolean }];
+  /** A fan who was with Jazz tipped or bought; the chat is already with a person now, unless Jazz keeps it. */
   "fan:paid": [accountId: string, fanId: string, what: "tip" | "buy"];
   /** A fan subscribed (from the webhook); `again`: he was a subscriber before. */
   "fan:subscribed": [accountId: string, fanId: string, again: boolean];

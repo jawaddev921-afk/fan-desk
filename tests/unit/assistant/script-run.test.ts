@@ -10,6 +10,7 @@ let reply = ""; // what the model writes; empty = its limit is used up
 let first = ""; // what it writes on the first call only, when set
 let calls = 0;
 let picks = 0; // the script the model says fits
+let asked: string[] = []; // the events the webhook was last changed to
 let endsAt = ""; // the end date OnlyFans gives for the fan
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   if (url.pathname.endsWith("/chat/completions")) {
@@ -20,6 +21,11 @@ const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   }
   if (req.method === "GET" && url.pathname.endsWith("/fans") && url.searchParams.has("query")) return json(200, { fans: [{ id: 777, username: "u777", subscriptionExpiresAt: endsAt }] }), true;
   if (req.method === "GET" && /\/conversations\/777$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
+  if (req.method === "PATCH" && url.pathname.endsWith("/webhooks/wh1")) {
+    let raw = "";
+    req.on("data", (c) => (raw += c)).on("end", () => { asked = JSON.parse(raw).events; json(200, {}); });
+    return true;
+  }
   if (req.method !== "POST" || !/\/conversations\/777\/messages$/.test(url.pathname)) return false;
   let raw = "";
   req.on("data", (c) => (raw += c)).on("end", () => {
@@ -290,6 +296,63 @@ for (const [on, hook] of [["tip", "tips.received"], ["buy", "messages.ppv.unlock
     assert.equal(await mode(), "human");
   });
 }
+
+test("'Keep Jazz on after a payment': the whole buy script goes out, it takes over from a waiting one, and a person taking the chat still stops it", async () => {
+  await creator.updateAdvanced(A, { afterPayment: "jazz" });
+  try {
+    await says("too expensive");
+    await tick();
+    await starts("buy", ["buy one {name}", "buy two"]);
+    await event("messages.ppv.unlocked", { amount: 20 });
+    assert.equal(await mode(), "assistant");
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [STEPS[0], "buy one Sam"]);
+    await minute();
+    assert.equal(sends.length, 2, "the old script's timed step is gone");
+    await says("you are welcome");
+    await tick();
+    assert.equal(sends[2]!.text, "buy two");
+
+    await starts("tip", ["tip one", "tip two"]);
+    await event("tips.received", { amount: 5 });
+    await tick();
+    await inbox.recordHumanReply(A, "777", "9001", "hey its me");
+    await says("hi");
+    await tick();
+    assert.equal(sends.length, 4);
+  } finally {
+    await creator.updateAdvanced(A, {});
+  }
+});
+
+test("'Keep Jazz on after a payment' with no script for it: Jazz thanks him once; a chat Jazz does not answer goes to a person", async () => {
+  await creator.updateAdvanced(A, { afterPayment: "jazz" });
+  try {
+    reply = "omg thank you babe, you made my day";
+    await event("tips.received", { amount: 5 });
+    await db.run("UPDATE reply_jobs SET run_at = 1");
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [reply]);
+    await store.scheduleReply(A, "777", 0);
+    await tick();
+    assert.equal(sends.length, 1);
+
+    await accounts.saveSettings(A, JSON.stringify(defaultSettings("Script")), false, "auto");
+    await event("tips.received", { amount: 5 });
+    assert.equal(await mode(), "human");
+  } finally {
+    await creator.updateAdvanced(A, {});
+  }
+});
+
+test("a live event script saved earlier gets its events asked for by the worker", async () => {
+  await db.run("UPDATE connections SET webhook_id = 'wh1' WHERE user_id = ?", [user.id]);
+  await db.run("INSERT INTO creator_items (account_id, kind, live, data, created_at) VALUES (?, 'script', 1, ?::jsonb, 0)", [A, JSON.stringify({ name: "Event old", trigger: "", startsOn: "online", steps: ["x"] })]);
+  asked = [];
+  await creator.syncScriptEvents(Date.now() + 86_400_000);
+  await db.run("UPDATE connections SET webhook_id = NULL WHERE user_id = ?", [user.id]);
+  assert.ok(asked.includes("users.online") && asked.includes("subscriptions.new"), asked.join());
+});
 
 test("a subscription that ended starts the script, only when OnlyFans says he did not renew", async () => {
   await starts("expire");

@@ -38,8 +38,8 @@ const STARTS: { value: ScriptStart; label: string }[] = [
 const START_NOTE: Partial<Record<ScriptStart, string>> = {
   online: "Only in a chat that has been quiet for the time set for bumps in Advanced Settings.",
   like: "Only in a chat that has been quiet for the time set for bumps in Advanced Settings.",
-  tip: "A payment puts the chat with a person, so only the first step goes out.",
-  buy: "A payment puts the chat with a person, so only the first step goes out.",
+  tip: "All steps go out when \"Keep Jazz on after a payment\" is on in Advanced Settings. Otherwise a person takes the chat after the first step.",
+  buy: "All steps go out when \"Keep Jazz on after a payment\" is on in Advanced Settings. Otherwise a person takes the chat after the first step.",
   expire: "OnlyFans only delivers this when she follows the fan, or he can still be messaged.",
 };
 

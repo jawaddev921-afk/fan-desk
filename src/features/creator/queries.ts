@@ -28,6 +28,10 @@ export const bumpAccountIds = (ownerId: number | null = null) =>
 export const wantsOnline = async (ownerId: number) =>
   (await bumpAccountIds(ownerId)).length > 0 || !!(await db.one("SELECT 1 AS x FROM creator_items i JOIN accounts a ON a.account_id = i.account_id WHERE a.user_id = ? AND i.kind = 'script' AND i.live = 1 AND i.data->>'startsOn' = 'online'", [ownerId]));
 
+/** The owners with a live script that starts on something OFMAPI has to tell us, and whether one of them starts on "online". */
+export const scriptEventOwners = () =>
+  db.all<{ user_id: number; online: boolean }>("SELECT a.user_id, bool_or(i.data->>'startsOn' = 'online') AS online FROM creator_items i JOIN accounts a ON a.account_id = i.account_id WHERE i.kind = 'script' AND i.live = 1 AND i.data->>'startsOn' IN ('subscribe', 'resubscribe', 'online', 'like', 'tip', 'buy') GROUP BY a.user_id");
+
 type ItemRow = { id: number; live: number; data: unknown };
 export const itemsOf = (accountId: string, kind: ItemKind) => db.all<ItemRow>("SELECT id, live, data FROM creator_items WHERE account_id = ? AND kind = ? ORDER BY id", [accountId, kind]);
 export const addItem = (accountId: string, kind: ItemKind, live: boolean, data: unknown) =>
