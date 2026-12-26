@@ -1,4 +1,5 @@
 import "server-only";
+import { config } from "../../lib/config.ts";
 import { db } from "../../lib/db.ts";
 import { bus } from "../../lib/events.ts";
 import type { FactView, FanFilter, InboxTab, FanView, FlowRunView, PaymentView } from "./types.ts";
@@ -102,10 +103,16 @@ export async function recentMessages(accountId: string, fanId: string, limit = 3
 
 /** Written into a chat when the test code starts it over (`startOver`, assistant/service.ts). Only we write `system` messages, a fan cannot. */
 export const CHAT_STARTS_OVER = "[Test code: for Jazz this chat starts over here]";
-/** What Jazz reads of a chat: `recentMessages`, but nothing from before it was started over. */
+/** Written into a chat when the test code makes up a purchase (`madeUpPurchase`, assistant/service.ts). */
+export const MADE_UP_PURCHASE = "[Test code: a made-up purchase]";
+/** What Jazz reads of a chat: `recentMessages`, but nothing from before it was started over, and a made-up purchase looks like a real one. */
 export async function jazzMessages(accountId: string, fanId: string, limit = 30): Promise<Message[]> {
   const all = await recentMessages(accountId, fanId, limit);
-  return all.slice(all.findLastIndex((m) => m.source === "system" && m.text === CHAT_STARTS_OVER) + 1);
+  const buyCode = config.testBuyCode;
+  return all
+    .slice(all.findLastIndex((m) => m.source === "system" && m.text === CHAT_STARTS_OVER) + 1)
+    .filter((m) => !buyCode || m.source !== "fan" || m.text.trim().toLowerCase() !== buyCode)
+    .map((m) => (m.source === "system" && m.text === MADE_UP_PURCHASE ? { ...m, text: "[PPV purchase]" } : m));
 }
 /** When the chat was last started over (0 = never). */
 export const startedOverAt = async (accountId: string, fanId: string): Promise<number> =>

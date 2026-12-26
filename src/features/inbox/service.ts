@@ -72,14 +72,18 @@ async function importHistoryMessage(
 
 /** A tip or PPV purchase: the fan is paying, so a human takes over. */
 async function recordPayment(account: Account, fanId: string, kind: "tip" | "PPV purchase", amount: number): Promise<void> {
-  const before = await getFan(account.account_id, fanId);
   await markPaid(account.account_id, fanId);
-  await addMessage(account.account_id, fanId, "in", "system", `[${kind} $${amount}]`);
+  await afterPayment(account, fanId, kind === "tip" ? "tip" : "buy", `${kind} $${amount}`);
+}
+/** What a payment sets off: the line in the chat, who has the chat from now on, and the script or bump that answers it. */
+export async function afterPayment(account: Account, fanId: string, what: "tip" | "buy", reason: string, line = `[${reason}]`, createdAt?: number): Promise<void> {
+  const before = await getFan(account.account_id, fanId);
+  await addMessage(account.account_id, fanId, "in", "system", line, { createdAt });
   const keep = { jazz: false };
   if (before?.mode === "assistant") await bus.emit("fan:paying", account.account_id, fanId, keep); // "Keep Jazz on after a payment"
-  if (!keep.jazz) await setFanMode(account.account_id, fanId, "human", `${kind} $${amount}`);
+  if (!keep.jazz) await setFanMode(account.account_id, fanId, "human", reason);
   await rescore(account.account_id, fanId);
-  if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId, kind === "tip" ? "tip" : "buy"); // the "Tipped" bump; a person who already had the chat thanks him
+  if (before?.mode === "assistant") await bus.emit("fan:paid", account.account_id, fanId, what); // the "Tipped" bump; a person who already had the chat thanks him
 }
 
 

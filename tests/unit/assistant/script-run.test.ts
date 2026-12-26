@@ -382,6 +382,34 @@ test("the test code starts a chat over for Jazz: old words, notes, scripts and t
   }
 });
 
+test("the test code for a purchase starts the buy script once, without money; with no script Jazz thanks him", async () => {
+  process.env.TEST_BUY_CODE = "Test@buy1";
+  await creator.updateAdvanced(A, { afterPayment: "jazz" });
+  try {
+    reply = "omg thank you babe, hope you love it";
+    await says("test@BUY1");
+    await tick();
+    await db.run("UPDATE reply_jobs SET run_at = 1");
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [reply]);
+    assert.doesNotMatch(prompt, /Test@buy1|made-up/i);
+
+    await starts("buy", ["buy one {name}", "buy two"]);
+    await says("Test@buy1");
+    await tick();
+    assert.equal(sends[1]!.text, "buy one Sam");
+    await says("love it");
+    await tick();
+    assert.equal(sends[2]!.text, "buy two");
+    assert.equal(sends.length, 3);
+    const fan = (await inboxQ.getFan(A, "777"))!;
+    assert.deepEqual([fan.total_spend, fan.last_paid_at, fan.mode], [0, null, "assistant"]);
+  } finally {
+    delete process.env.TEST_BUY_CODE;
+    await creator.updateAdvanced(A, {});
+  }
+});
+
 test("a live event script saved earlier gets its events asked for by the worker", async () => {
   await db.run("UPDATE connections SET webhook_id = 'wh1' WHERE user_id = ?", [user.id]);
   await db.run("INSERT INTO creator_items (account_id, kind, live, data, created_at) VALUES (?, 'script', 1, ?::jsonb, 0)", [A, JSON.stringify({ name: "Event old", trigger: "", startsOn: "online", steps: ["x"] })]);

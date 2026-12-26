@@ -8,6 +8,8 @@ function appSecret(): string {
   return v;
 }
 
+const testCode = (raw = ""): string | null => (raw.trim().length >= 8 ? raw.trim().toLowerCase() : null);
+
 export const config = {
   get appSecret() {
     return appSecret();
@@ -69,8 +71,11 @@ export const config = {
   },
   /** For test chats before the hand-over: a fan who writes exactly this starts his chat over for Jazz. Unset (or shorter than 8) = off. Never write its value in the code. */
   get testResetCode(): string | null {
-    const v = (process.env.TEST_RESET_CODE ?? "").trim();
-    return v.length >= 8 ? v : null;
+    return testCode(process.env.TEST_RESET_CODE);
+  },
+  /** The same for a made-up purchase: his chat goes on as if he had just bought a set. No money, no spend, nothing unlocked. */
+  get testBuyCode(): string | null {
+    return testCode(process.env.TEST_BUY_CODE);
   },
   get replyDebounceMs() {
     return Number(process.env.REPLY_DEBOUNCE_MS ?? 8000);

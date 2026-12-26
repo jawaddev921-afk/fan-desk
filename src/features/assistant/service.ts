@@ -18,9 +18,9 @@ import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, MADE_UP_PURCHASE, recentMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
-import { recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
+import { afterPayment, recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import type { OutboxItem } from "./queries.ts";
 
@@ -365,7 +365,7 @@ async function writeReply(accountId: string, fanId: string): Promise<void> {
 
 /** The fan wrote the test code (`TEST_RESET_CODE`): for Jazz his chat is a new one from here. Nothing is deleted, and sets he bought stay bought. */
 async function startOver(accountId: string, fanId: string): Promise<void> {
-  const code = config.testResetCode?.toLowerCase();
+  const code = config.testResetCode;
   if (!code) return;
   const hit = (await jazzMessages(accountId, fanId, 30)).findLast((m) => m.source === "fan" && m.text.trim().toLowerCase() === code);
   if (!hit) return;
@@ -376,6 +376,17 @@ async function startOver(accountId: string, fanId: string): Promise<void> {
   await setFanMode(accountId, fanId, "assistant", null);
   await addMessage(accountId, fanId, "in", "system", CHAT_STARTS_OVER, { createdAt: hit.created_at });
 }
+/** The fan wrote the other test code (`TEST_BUY_CODE`): everything a purchase sets off, without money. True = nothing else to answer, he wrote nothing after it. */
+async function madeUpPurchase(accountId: string, fanId: string): Promise<boolean> {
+  const code = config.testBuyCode;
+  if (!code) return false;
+  const all = await recentMessages(accountId, fanId, 30);
+  const at = all.findLastIndex((m) => m.source === "fan" && m.text.trim().toLowerCase() === code);
+  if (at < 0 || all.slice(at).some((m) => m.source === "system" && (m.text === MADE_UP_PURCHASE || m.text === CHAT_STARTS_OVER))) return false; // none, or done already
+  const account = await getAccount(accountId);
+  if (account) await afterPayment(account, fanId, "buy", "Test code: a made-up purchase", MADE_UP_PURCHASE, all[at]!.created_at);
+  return !all.slice(at + 1).some((m) => m.source === "fan");
+}
 /** What is noted about him, without what comes from before his chat was started over. */
 const factsFor = async (accountId: string, fanId: string) => {
   const [facts, since] = await Promise.all([factsOf(accountId, fanId), startedOverAt(accountId, fanId)]);
@@ -384,6 +395,7 @@ const factsFor = async (accountId: string, fanId: string) => {
 
 async function processReplyJob(accountId: string, fanId: string): Promise<void> {
   await startOver(accountId, fanId);
+  if (await madeUpPurchase(accountId, fanId)) return;
   const account = await getAccount(accountId);
   const fan = await getFan(accountId, fanId);
   if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
@@ -469,7 +481,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set ? Math.max(profile.maxWords, 35) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
 }
 
-const PAID = /^\[(tip|PPV purchase) \$/; // how the inbox notes a payment in the chat
+const PAID = /^\[(tip|PPV purchase)( \$|\])/; // how the inbox notes a payment in the chat
 /** Jazz keeps the chat after a payment and no script or bump thanks him: she does it herself, once. */
 async function thankFan(account: Account, fan: Fan, w: Writer): Promise<void> {
   const { account_id: accountId, fan_id: fanId } = fan;
