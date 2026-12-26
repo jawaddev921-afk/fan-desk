@@ -410,6 +410,29 @@ test("the test code for a purchase starts the buy script once, without money; wi
   }
 });
 
+test("the test code for time: the online script starts at once in a chat that is not quiet, and only once", async () => {
+  process.env.TEST_QUIET_CODE = "Test@4hours";
+  try {
+    await starts("online");
+    reply = "hey you";
+    await says("hello");
+    await tick();
+    await event("users.online");
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [reply], "really online, but the chat is not quiet");
+    await db.run("UPDATE messages SET created_at = created_at - 5000"); // the test's own clock runs a little ahead
+    await inboxQ.addMessage(A, "777", "in", "fan", "test@4HOURS", { ofId: "quiet1", createdAt: Date.now() - 1 });
+    await store.scheduleReply(A, "777", 0);
+    await tick();
+    await store.scheduleReply(A, "777", 0);
+    await tick();
+    assert.deepEqual(sends.map((s) => s.text), [reply, "online one Sam"]);
+    assert.ok(!(await inboxQ.jazzMessages(A, "777")).some((m) => /4hours|Test code/i.test(m.text)));
+  } finally {
+    delete process.env.TEST_QUIET_CODE;
+  }
+});
+
 test("a live event script saved earlier gets its events asked for by the worker", async () => {
   await db.run("UPDATE connections SET webhook_id = 'wh1' WHERE user_id = ?", [user.id]);
   await db.run("INSERT INTO creator_items (account_id, kind, live, data, created_at) VALUES (?, 'script', 1, ?::jsonb, 0)", [A, JSON.stringify({ name: "Event old", trigger: "", startsOn: "online", steps: ["x"] })]);

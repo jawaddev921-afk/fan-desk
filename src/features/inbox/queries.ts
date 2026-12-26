@@ -103,16 +103,19 @@ export async function recentMessages(accountId: string, fanId: string, limit = 3
 
 /** Written into a chat when the test code starts it over (`startOver`, assistant/service.ts). Only we write `system` messages, a fan cannot. */
 export const CHAT_STARTS_OVER = "[Test code: for Jazz this chat starts over here]";
-/** Written into a chat when the test code makes up a purchase (`madeUpPurchase`, assistant/service.ts). */
+/** Written into a chat when a test code makes something up (`madeUp`, assistant/service.ts), */
 export const MADE_UP_PURCHASE = "[Test code: a made-up purchase]";
-/** What Jazz reads of a chat: `recentMessages`, but nothing from before it was started over, and a made-up purchase looks like a real one. */
+export const MADE_UP_QUIET = "[Test code: 4 hours passed, the fan is online again]";
+/** and what Jazz reads there instead. */
+const AS_REAL: Record<string, string> = { [MADE_UP_PURCHASE]: "[PPV purchase]", [MADE_UP_QUIET]: "[hours later he comes online again]" };
+/** What Jazz reads of a chat: `recentMessages`, but nothing from before it was started over, and what a test code made up looks real. */
 export async function jazzMessages(accountId: string, fanId: string, limit = 30): Promise<Message[]> {
   const all = await recentMessages(accountId, fanId, limit);
-  const buyCode = config.testBuyCode;
+  const codes = [config.testBuyCode, config.testQuietCode];
   return all
     .slice(all.findLastIndex((m) => m.source === "system" && m.text === CHAT_STARTS_OVER) + 1)
-    .filter((m) => !buyCode || m.source !== "fan" || m.text.trim().toLowerCase() !== buyCode)
-    .map((m) => (m.source === "system" && m.text === MADE_UP_PURCHASE ? { ...m, text: "[PPV purchase]" } : m));
+    .filter((m) => m.source !== "fan" || !codes.includes(m.text.trim().toLowerCase()))
+    .map((m) => (m.source === "system" ? { ...m, text: AS_REAL[m.text] ?? m.text } : m));
 }
 /** When the chat was last started over (0 = never). */
 export const startedOverAt = async (accountId: string, fanId: string): Promise<number> =>

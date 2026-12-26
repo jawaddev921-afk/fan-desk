@@ -18,7 +18,7 @@ import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, MADE_UP_PURCHASE, recentMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, MADE_UP_PURCHASE, MADE_UP_QUIET, recentMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
 import { afterPayment, recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
@@ -376,16 +376,22 @@ async function startOver(accountId: string, fanId: string): Promise<void> {
   await setFanMode(accountId, fanId, "assistant", null);
   await addMessage(accountId, fanId, "in", "system", CHAT_STARTS_OVER, { createdAt: hit.created_at });
 }
-/** The fan wrote the other test code (`TEST_BUY_CODE`): everything a purchase sets off, without money. True = nothing else to answer, he wrote nothing after it. */
-async function madeUpPurchase(accountId: string, fanId: string): Promise<boolean> {
-  const code = config.testBuyCode;
-  if (!code) return false;
+/** The fan wrote one of the other test codes: a purchase without money (`TEST_BUY_CODE`), or hours of silence after which he comes online (`TEST_QUIET_CODE`). True = nothing else to answer, he wrote nothing after it. */
+async function madeUp(accountId: string, fanId: string): Promise<boolean> {
   const all = await recentMessages(accountId, fanId, 30);
-  const at = all.findLastIndex((m) => m.source === "fan" && m.text.trim().toLowerCase() === code);
-  if (at < 0 || all.slice(at).some((m) => m.source === "system" && (m.text === MADE_UP_PURCHASE || m.text === CHAT_STARTS_OVER))) return false; // none, or done already
-  const account = await getAccount(accountId);
-  if (account) await afterPayment(account, fanId, "buy", "Test code: a made-up purchase", MADE_UP_PURCHASE, all[at]!.created_at);
-  return !all.slice(at + 1).some((m) => m.source === "fan");
+  let done = false;
+  for (const [code, line] of [[config.testBuyCode, MADE_UP_PURCHASE], [config.testQuietCode, MADE_UP_QUIET]] as const) {
+    const at = code ? all.findLastIndex((m) => m.source === "fan" && m.text.trim().toLowerCase() === code) : -1;
+    if (at < 0 || all.slice(at).some((m) => m.source === "system" && (m.text === line || m.text === CHAT_STARTS_OVER))) continue; // none, or done already
+    const account = await getAccount(accountId);
+    if (account && line === MADE_UP_PURCHASE) await afterPayment(account, fanId, "buy", "Test code: a made-up purchase", line, all[at]!.created_at);
+    else if (account) {
+      await addMessage(accountId, fanId, "in", "system", line, { createdAt: all[at]!.created_at });
+      await scriptOnEvent(accountId, fanId, "online", true);
+    }
+    done = !all.slice(at + 1).some((m) => m.source === "fan");
+  }
+  return done;
 }
 /** What is noted about him, without what comes from before his chat was started over. */
 const factsFor = async (accountId: string, fanId: string) => {
@@ -395,7 +401,7 @@ const factsFor = async (accountId: string, fanId: string) => {
 
 async function processReplyJob(accountId: string, fanId: string): Promise<void> {
   await startOver(accountId, fanId);
-  if (await madeUpPurchase(accountId, fanId)) return;
+  if (await madeUp(accountId, fanId)) return;
   const account = await getAccount(accountId);
   const fan = await getFan(accountId, fanId);
   if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
@@ -605,7 +611,7 @@ const SCRIPT_DRAFT_CAP = 100; // no new script starts by itself while this many 
  * Something the fan did starts a script: its first step goes out in a moment (`runScriptSteps`). False = none did, so a bump may.
  * He did not write first, so the limits of the bumps count: once per fan, not over the day's limit, and for "online" and "like" only in a quiet chat, not soon after another bump or script.
  */
-async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEvent): Promise<boolean> {
+async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEvent, asIfQuiet = false): Promise<boolean> {
   const scripts = await liveScripts(accountId);
   const hits = scripts.filter((s) => s.data.startsOn === event);
   if (!hits.length) return false;
@@ -616,7 +622,7 @@ async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEven
   const waiting = !!run && !!current && !expired(run, current);
   if (waiting && !isPayment(event)) return false; // one at a time; only a payment script takes over from one that waits
   if (!isPayment(event)) {
-    const quiet = event === "online" || event === "like" ? await quietRules(accountId) : { gapMs: 0, cooldownMs: 0 };
+    const quiet = !asIfQuiet && (event === "online" || event === "like") ? await quietRules(accountId) : { gapMs: 0, cooldownMs: 0 };
     if (!(await store.mayWriteFirst(accountId, fanId, quiet.gapMs, quiet.cooldownMs))) return false;
     const full = replyMode(account, fan) === "auto" && !account.auto_paused_at
       ? (await store.autoSentSince(accountId, Date.now() - DAY_MS, false, true)) >= parseSettings(account.settings).autoLimits.perDay

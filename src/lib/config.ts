@@ -77,6 +77,10 @@ export const config = {
   get testBuyCode(): string | null {
     return testCode(process.env.TEST_BUY_CODE);
   },
+  /** The same for time: as if his chat was quiet for hours and he just came online. */
+  get testQuietCode(): string | null {
+    return testCode(process.env.TEST_QUIET_CODE);
+  },
   get replyDebounceMs() {
     return Number(process.env.REPLY_DEBOUNCE_MS ?? 8000);
   },
