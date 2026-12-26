@@ -72,15 +72,6 @@ export const regenerateHandler: Handler = async (ctx) => {
   return { ok: true };
 };
 
-/** "Let scripts start again": forgets which scripts this fan has been through. */
-export const resetScriptsHandler: Handler = async (ctx) => {
-  const account = await requireAccountAccess(ctx, "izzy.setup_content");
-  const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
-  await assertOwnChat(ctx.user.id, fan.assigned_user_id);
-  await store.resetScripts(account.account_id, fan.fan_id);
-  return { ok: true };
-};
-
 /** Jazz on or off for this one chat, and whether his replies there wait for a person (`sendMode`). On also works while the account's "Handle chats" is off; every other rule (draft mode, tips, big spenders) stays the same. */
 export const chatJazzHandler: Handler = async (ctx) => {
   const { on, sendMode } = parseBody(z.object({ on: z.boolean(), sendMode: z.enum(["draft", "auto"]).optional() }), await ctx.json());

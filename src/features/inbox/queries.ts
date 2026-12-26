@@ -100,6 +100,17 @@ export async function recentMessages(accountId: string, fanId: string, limit = 3
   return rows.reverse().map((m) => ({ ...m, media: m.media ?? [] }));
 }
 
+/** Written into a chat when the test code starts it over (`startOver`, assistant/service.ts). Only we write `system` messages, a fan cannot. */
+export const CHAT_STARTS_OVER = "[Test code: for Jazz this chat starts over here]";
+/** What Jazz reads of a chat: `recentMessages`, but nothing from before it was started over. */
+export async function jazzMessages(accountId: string, fanId: string, limit = 30): Promise<Message[]> {
+  const all = await recentMessages(accountId, fanId, limit);
+  return all.slice(all.findLastIndex((m) => m.source === "system" && m.text === CHAT_STARTS_OVER) + 1);
+}
+/** When the chat was last started over (0 = never). */
+export const startedOverAt = async (accountId: string, fanId: string): Promise<number> =>
+  (await db.one<{ at: number | null }>("SELECT MAX(created_at) AS at FROM messages WHERE account_id = ? AND fan_id = ? AND source = 'system' AND text = ?", [accountId, fanId, CHAT_STARTS_OVER]))?.at ?? 0;
+
 /** SQL: the fan `f` is another creator (see isCreatorChat). */
 export const CREATOR_CHAT = "EXISTS (SELECT 1 FROM messages c WHERE c.account_id = f.account_id AND c.fan_id = f.fan_id AND c.direction = 'in' AND c.price > 0 AND c.source <> 'system' AND c.text NOT LIKE '[tip]%')";
 /**

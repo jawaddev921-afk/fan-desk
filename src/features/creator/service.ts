@@ -8,7 +8,7 @@ import { apiFor, requireWriter, setOnlineEvents } from "../accounts/service.ts";
 import { rateLimit } from "../auth/service.ts";
 import * as q from "./queries.ts";
 import { getAccount, getConnection } from "../accounts/queries.ts";
-import { getFan, herTypicalWords, ledgerRead, recentMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
+import { getFan, herTypicalWords, ledgerRead, jazzMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
 import { asksForStory, BUMP_TRIGGERS, bioEmojis, askedService, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type Advanced, type BioValues } from "./schema.ts";
@@ -347,7 +347,7 @@ export async function targetingVerdict(userId: number, accountId: string, fanId:
   if (t.timeWasters.on) {
     const w = t.timeWasters;
     const limit = fan.total_spend <= 0 ? w.noSpend : fan.total_spend >= w.overAmount ? w.overAfter : w.underAfter;
-    const turns = fanTurnsSince(await recentMessages(accountId, fanId, 300), fan.last_paid_at);
+    const turns = fanTurnsSince(await jazzMessages(accountId, fanId, 300), fan.last_paid_at);
     if (limit > 0 && turns >= limit) return `time waster (${turns} messages since the last purchase, limit ${limit})`;
   }
   return null;

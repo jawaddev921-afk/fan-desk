@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { db } from "../../lib/db.ts";
-import { CREATOR_CHAT } from "../inbox/queries.ts";
+import { CREATOR_CHAT, startedOverAt } from "../inbox/queries.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -202,7 +202,7 @@ export async function isOurMessage(accountId: string, fanId: string, msgId: stri
 export async function recentAssistantReplies(accountId: string, fanId: string, since: number): Promise<number> {
   const row = await db.one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND fan_id = ? AND source = 'assistant' AND created_at > ? AND status != 'rejected'",
-    [accountId, fanId, since],
+    [accountId, fanId, Math.max(since, await startedOverAt(accountId, fanId))],
   );
   return row!.n;
 }

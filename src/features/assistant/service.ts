@@ -18,7 +18,7 @@ import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, boughtMedia, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, recentMessages, saveAnalysis, setFanMode, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
 import { recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
@@ -363,7 +363,27 @@ async function writeReply(accountId: string, fanId: string): Promise<void> {
   }
 }
 
+/** The fan wrote the test code (`TEST_RESET_CODE`): for Jazz his chat is a new one from here. Nothing is deleted, and sets he bought stay bought. */
+async function startOver(accountId: string, fanId: string): Promise<void> {
+  const code = config.testResetCode?.toLowerCase();
+  if (!code) return;
+  const hit = (await jazzMessages(accountId, fanId, 30)).findLast((m) => m.source === "fan" && m.text.trim().toLowerCase() === code);
+  if (!hit) return;
+  const fan = await getFan(accountId, fanId);
+  await store.cancelAssistantWork(accountId, fanId);
+  await store.resetScripts(accountId, fanId);
+  if (fan?.mode === "human" && fan.ai_mode === "auto") await setChatMode(accountId, fanId, "draft"); // only a person who may start auto-send brings it back after a hand-off
+  await setFanMode(accountId, fanId, "assistant", null);
+  await addMessage(accountId, fanId, "in", "system", CHAT_STARTS_OVER, { createdAt: hit.created_at });
+}
+/** What is noted about him, without what comes from before his chat was started over. */
+const factsFor = async (accountId: string, fanId: string) => {
+  const [facts, since] = await Promise.all([factsOf(accountId, fanId), startedOverAt(accountId, fanId)]);
+  return factsBlock(facts.filter((f) => (f.created_at ?? 0) > since));
+};
+
 async function processReplyJob(accountId: string, fanId: string): Promise<void> {
+  await startOver(accountId, fanId);
   const account = await getAccount(accountId);
   const fan = await getFan(accountId, fanId);
   if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
@@ -376,7 +396,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   }
 
   await within(REFRESH_LIMIT_MS, refreshConversation(account, fanId, { onlyNew: true })).catch((err) => console.error(`[worker] refresh ${accountId}/${fanId}:`, err)); // the newest messages first: the AI answers from the whole picture (skipped if the chat was read a moment ago). Too slow: it answers from what the webhooks brought.
-  const history = await recentMessages(accountId, fanId, 30);
+  const history = await jazzMessages(accountId, fanId, 30);
   const last = history.at(-1);
   const paid = last?.source === "system" && PAID.test(last.text) && (await jazzAfterPayment(accountId)); // he paid, wrote nothing, and Jazz keeps the chat
   if (!last || (last.source !== "fan" && !paid)) return; // someone already answered
@@ -388,7 +408,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   if (paid) return thankFan(account, fan, { settings, profile, client, history });
   const banned = restrictedTopic(last.text);
   if (banned) {
-    const warnedAt = await lastWarning(accountId, fanId, Date.now() - 30 * DAY_MS);
+    const warnedAt = await lastWarning(accountId, fanId, Math.max(Date.now() - 30 * DAY_MS, await startedOverAt(accountId, fanId)));
     const answered = warnedAt != null && history.some((m) => m.direction === "out" && m.created_at >= warnedAt); // a warning that still waits as a draft was never read by him
     if (!banned.warning || answered) {
       await setFanMode(accountId, fanId, "human", violation(banned.topic));
@@ -416,7 +436,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
     await draftOrQueue(account, fan, polishReply(SERVICE_HOLD, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
     return;
   }
-  const known = factsBlock(await factsOf(accountId, fanId)); // what is noted about this fan (Insights)
+  const known = await factsFor(accountId, fanId); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
   const set = askedProduct(profile.products, last.text, history.slice(0, -1));
   if (await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
@@ -591,7 +611,7 @@ async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEven
       : (await store.pendingCount(accountId)) >= SCRIPT_DRAFT_CAP;
     if (full || (await targetingVerdict(account.user_id, accountId, fanId))) return false;
   }
-  const next = await startable(accountId, fanId, hits, scripts, await recentMessages(accountId, fanId, 30));
+  const next = await startable(accountId, fanId, hits, scripts, await jazzMessages(accountId, fanId, 30));
   if (!next) return false;
   if (waiting) await store.cancelAssistantWork(accountId, fanId);
   await upsertFan(accountId, fanId, {}); // a fan who never wrote is only on the roster: now he has a chat, and it shows in the inbox
@@ -665,10 +685,10 @@ async function playStep(account: Account, fan: Fan, run: store.ScriptRun, script
 type Shelf = { products: Item<"product">[]; offered: Set<string> };
 /** What she can still sell him: her live sets with nothing in them he bought, and the media he was already offered. */
 async function shelfOf(accountId: string, fanId: string): Promise<Shelf> {
-  const [bought, products, out] = await Promise.all([boughtMedia(accountId, fanId), itemsOf(accountId, "product"), store.outboxOfFan(accountId, fanId)]);
+  const [bought, products, out, since] = await Promise.all([boughtMedia(accountId, fanId), itemsOf(accountId, "product"), store.outboxOfFan(accountId, fanId), startedOverAt(accountId, fanId)]);
   return {
     products: products.filter((p) => p.live && p.data.media.length && !p.data.media.some((m) => bought.has(m.id))),
-    offered: new Set(out.filter((o) => o.status === "sent").flatMap((o) => o.media ?? [])),
+    offered: new Set(out.filter((o) => o.status === "sent" && o.created_at > since).flatMap((o) => o.media ?? [])),
   };
 }
 /** The set a step offers, or null when he has it or it is off. 0 = one he was not offered yet: the one that fits what he last asked for, else the first of her ladder. */
@@ -689,7 +709,7 @@ async function runScriptSteps(): Promise<void> {
       if (!account || !fan || !script || !answers(account, forRun(run, fan)) || !(await creatorEnabled(accountId))) { await store.endScript(accountId, fanId); continue; }
       if (out && ["draft", "queued", "sending"].includes(out.status) && !expired(run, script)) { await store.scriptStepAt(accountId, fanId, Date.now() + (out.status === "draft" ? 60_000 : 5_000)); continue; }
       if (out?.status === "sent" && out.updated_at + wait > Date.now()) { await store.scriptStepAt(accountId, fanId, out.updated_at + wait); continue; }
-      const history = await recentMessages(accountId, fanId, 30);
+      const history = await jazzMessages(accountId, fanId, 30);
       const client = await aiClientFor(account.user_id);
       const profile = await writerContext(accountId, history.filter((m) => m.source === "fan").at(-1)?.text, client?.small ? SMALL_PROFILE : undefined);
       const played = (!out || out.status === "sent") && (await playStep(account, fan, run, script, { settings: parseSettings(account.settings), profile, client, history }, false));
@@ -709,7 +729,7 @@ async function replyFailed(accountId: string, fanId: string, err: unknown): Prom
   const [account, fan] = await Promise.all([getAccount(accountId), getFan(accountId, fanId)]);
   if (!answers(account, fan)) return;
   // The service only asks to slow down: try again in a minute, for as long as the fan has not waited 10 minutes.
-  const last = (await recentMessages(accountId, fanId, 1)).at(-1);
+  const last = (await jazzMessages(accountId, fanId, 1)).at(-1);
   if (/busy right now/.test(String((err as Error)?.message)) && last && Date.now() - last.created_at < 10 * 60_000) return store.scheduleReply(accountId, fanId, 60_000);
   await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
@@ -761,7 +781,7 @@ async function guardText(item: Pick<OutboxItem, "account_id" | "fan_id" | "text"
   if (item.text.length > MAX_MESSAGE_CHARS) return "Too long for one message.";
   // a short line that hands over a set may be the same each time: the fan asked for the set, not for the words
   // and a script's steps are her own words, sent each time the script runs
-  if (!(item.price && !item.campaign) && !(item.id && (await store.isScriptStep(item.id))) && repeatsEarlier(item.text, await recentMessages(item.account_id, item.fan_id, 30))) return "Repeats something already sent to this fan.";
+  if (!(item.price && !item.campaign) && !(item.id && (await store.isScriptStep(item.id))) && repeatsEarlier(item.text, await jazzMessages(item.account_id, item.fan_id, 30))) return "Repeats something already sent to this fan.";
   return null;
 }
 
@@ -779,7 +799,7 @@ async function deliver(item: OutboxItem): Promise<void> {
   if (!account || !(await getConnection(account.user_id))) return reject("no OFMAPI key connected");
   const fan = await getFan(item.account_id, item.fan_id);
   if (item.source === "assistant" && item.campaign !== "tip" && fan?.mode === "human" && !(await store.isThanksStep(item.id))) {
-    const hold = !item.campaign && holdsForPerson(fan) && (item.approved_by !== null || (await recentMessages(item.account_id, item.fan_id, 1)).at(-1)?.source === "fan"); // pointless once a person answered him
+    const hold = !item.campaign && holdsForPerson(fan) && (item.approved_by !== null || (await jazzMessages(item.account_id, item.fan_id, 1)).at(-1)?.source === "fan"); // pointless once a person answered him
     if (!hold) return reject("fan handed to human");
   }
 
@@ -1042,7 +1062,7 @@ export async function fillFacts(accountId: string, fanId: string, byItself = fal
   const client = account ? await aiClientFor(account.user_id) : null;
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice or OpenRouter key to read the chat: the owner adds it in the Jazz tab.");
   if (byItself && client?.small) return { added: 0 }; // its few requests a day are kept for replies
-  const history = await recentMessages(accountId, fanId, 120);
+  const history = await jazzMessages(accountId, fanId, 120);
   if (history.filter((m) => m.direction === "in").length < 2) throw new HttpError(400, "There is not enough in this chat yet to learn anything from.");
   const fanTexts = history.filter((m) => m.direction === "in").map((m) => m.text.replace(/\s+/g, " ").slice(0, 400));
   const creatorWords = [account?.display_name ?? "", account?.username ?? ""];
@@ -1070,8 +1090,8 @@ const QUICK_MIN_REPLIES = 3; // the creator must have written at least this many
 /** "Find notes in the chat" without AI: the fan's own sentences about his job, place, family, pets, budget (notes) and the topics he asks for, like a threesome or feet (preferences). Rules, nothing guessed. */
 export async function quickFacts(accountId: string, fanId: string): Promise<{ added: number }> {
   if ((await outgoingCount(accountId, fanId)) < QUICK_MIN_REPLIES) return { added: 0 }; // a chat she never answered is one-way: promotions from another creator, not a fan telling about himself
-  const history = await recentMessages(accountId, fanId, 300);
-  const fanTexts = history.filter((m) => m.direction === "in").map((m) => m.text).reverse(); // recentMessages is oldest first: newest first here
+  const history = await jazzMessages(accountId, fanId, 300);
+  const fanTexts = history.filter((m) => m.direction === "in").map((m) => m.text).reverse(); // jazzMessages is oldest first: newest first here
   let added = 0;
   for (const n of quickNotes(fanTexts)) if (await addFact(accountId, fanId, { kind: "note", label: n.label, text: n.text, source: "ai" }, MAX_FACTS_PER_FAN)) added++;
   for (const p of quickPreferences(fanTexts)) if (await addFact(accountId, fanId, { kind: "preference", label: null, text: p, source: "ai" }, MAX_FACTS_PER_FAN)) added++;
@@ -1127,14 +1147,14 @@ export async function writeForFan(accountId: string, fanId: string, hints: Write
   const account = await getAccount(accountId);
   const fan = await getFan(accountId, fanId);
   if (!account || !fan) throw new HttpError(404, "Not found");
-  const history = await recentMessages(accountId, fanId, 30);
+  const history = await jazzMessages(accountId, fanId, 30);
   if (!history.length) throw new HttpError(400, "There is no chat to answer yet.");
   const client = await aiClientFor(account.user_id);
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, "Jazz needs a Venice or OpenRouter key to write: the owner adds it in the Jazz tab.");
   const settings = parseSettings(account.settings);
   const lastFan = [...history].reverse().find((m) => m.source === "fan") ?? history.at(-1)!;
   const profile = await writerContext(accountId, lastFan.text);
-  const known = factsBlock(await factsOf(accountId, fanId));
+  const known = await factsFor(accountId, fanId);
   const { decision, usage } = await decideReply(settings, fan, history, profile.text + known + hintsBlock(hints), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   const text = polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords });

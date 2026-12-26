@@ -10,6 +10,7 @@ let reply = ""; // what the model writes; empty = its limit is used up
 let first = ""; // what it writes on the first call only, when set
 let calls = 0;
 let picks = 0; // the script the model says fits
+let prompt = ""; // the last thing the model was asked
 let asked: string[] = []; // the events the webhook was last changed to
 let endsAt = ""; // the end date OnlyFans gives for the fan
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
@@ -17,6 +18,8 @@ const fake = await startFakeOfmapi([], 3, (req, url, json) => {
     calls++;
     const text = first || reply;
     first = "";
+    prompt = "";
+    req.on("data", (c) => (prompt += c));
     return text ? json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply: text, summary: "", bio_field: "none", script: picks }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) : json(429, {}), true;
   }
   if (req.method === "GET" && url.pathname.endsWith("/fans") && url.searchParams.has("query")) return json(200, { fans: [{ id: 777, username: "u777", subscriptionExpiresAt: endsAt }] }), true;
@@ -342,6 +345,40 @@ test("'Keep Jazz on after a payment' with no script for it: Jazz thanks him once
     assert.equal(await mode(), "human");
   } finally {
     await creator.updateAdvanced(A, {});
+  }
+});
+
+test("the test code starts a chat over for Jazz: old words, notes, scripts and the hand-off are forgotten; without the setting it is a message like any other", async () => {
+  const code = "Test@reset1";
+  await says("too expensive");
+  await tick();
+  assert.equal(sends[0]!.text, STEPS[0]);
+  await inboxQ.addFact(A, "777", { kind: "note", label: "Job", text: "plumber", source: "ai" }, 50);
+  await inboxQ.setFanMode(A, "777", "human", "test");
+  await says(code);
+  await tick();
+  assert.equal(await mode(), "human", "no setting, no reset");
+
+  process.env.TEST_RESET_CODE = code;
+  try {
+    await says(code);
+    await tick();
+    assert.equal(await mode(), "assistant");
+    assert.equal(sends.length, 1, "the code itself gets no answer");
+    assert.deepEqual(await inboxQ.jazzMessages(A, "777"), []);
+    asked = [];
+    reply = "hey you";
+    await says("hello there");
+    await tick();
+    assert.equal(sends[1]!.text, reply);
+    assert.match(prompt, /hello there/);
+    assert.doesNotMatch(prompt, /FAN: too expensive|plumber|Test@reset1/);
+    await says("too expensive"); // the script starts again
+    await tick();
+    assert.equal(sends[2]!.text, STEPS[0]);
+    assert.ok((await inboxQ.recentMessages(A, "777")).length >= 5, "nothing is deleted");
+  } finally {
+    delete process.env.TEST_RESET_CODE;
   }
 });
 
