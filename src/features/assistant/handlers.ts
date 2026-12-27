@@ -65,7 +65,7 @@ export const waitingChatsHandler: Handler = async (ctx) => {
 };
 /** Jazz writes a draft for the next `count` fans who still wait. Nothing is sent: a person approves each one. `days` 0 = however old. */
 export const answerWaitingHandler: Handler = async (ctx) => {
-  const { days, count } = parseBody(z.object({ days: z.union([z.literal(0), z.literal(7), z.literal(30), z.literal(90)]), count: z.number().int().min(1).max(50) }), await ctx.json());
+  const { days, count } = parseBody(z.object({ days: z.union([z.literal(0), z.literal(7), z.literal(30), z.literal(90)]), count: z.number().int().min(1).max(200) }), await ctx.json());
   const account = await requireAccountAccess(ctx, "izzy.setup_settings");
   if (account.ai_enabled !== 1 || !(await creatorEnabled(account.account_id))) throw new HttpError(409, `Switch "Handle chats with AI" on in the Creator tab first.`);
   await requireWriter(account.user_id);

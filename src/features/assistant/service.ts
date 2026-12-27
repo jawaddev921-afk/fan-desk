@@ -508,6 +508,7 @@ async function thankFan(account: Account, fan: Fan, w: Writer): Promise<void> {
 
 const REOPEN_DAYS = 7; // older than this, his message is not answered any more: she starts the chat again
 /** One of the "Waiting chats": always a draft for a person, also on auto-send. No script, no set and no price. */
+const OLD_CHAT_OPENER = "hey stranger, I've been thinking about you 😘 how have you been?";
 async function answerOldChat(account: Account, fan: Fan, w: Writer): Promise<void> {
   const { account_id: accountId, fan_id: fanId } = fan;
   const last = w.history.at(-1)!;
@@ -524,7 +525,8 @@ async function answerOldChat(account: Account, fan: Fan, w: Writer): Promise<voi
   if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) return; // a person took the chat meanwhile
   if (decision.needs_human) return recent ? setFanMode(accountId, fanId, "human", handoffLabel(decision.handoff_reason)) : undefined;
   if (decision.intent === "spam" || !decision.reply.trim()) return;
-  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: w.profile.maxWords }), w.settings, w.profile.prices, `Old chat: he wrote ${days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`}. Read it before you send it.`);
+  const text = !recent && /[$€£]\s?\d/.test(decision.reply) ? OLD_CHAT_OPENER : decision.reply; // told not to, the model still names a price now and then
+  await draftOrQueue(account, fan, polishReply(text, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: w.profile.maxWords }), w.settings, w.profile.prices, `Old chat: he wrote ${days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`}. Read it before you send it.`);
 }
 
 /** A set goes out locked with this reply: the text must fit it. */
@@ -765,6 +767,9 @@ async function runScriptSteps(): Promise<void> {
   }
 }
 
+/** The service only asks to slow down. */
+const isBusy = (err: unknown) => /busy right now/.test(String((err as Error)?.message));
+
 /** Jazz could not write (no key, no credits, Venice down). The fan still waits for an answer, so a person gets the chat, unless one has it already or the switch went off meanwhile. */
 async function replyFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
   console.error(`[worker] reply job ${accountId}/${fanId}:`, err);
@@ -772,13 +777,14 @@ async function replyFailed(accountId: string, fanId: string, err: unknown): Prom
   if (!answers(account, fan)) return;
   // The service only asks to slow down: try again in a minute, for as long as the fan has not waited 10 minutes.
   const last = (await jazzMessages(accountId, fanId, 1)).at(-1);
-  if (/busy right now/.test(String((err as Error)?.message)) && last && Date.now() - last.created_at < 10 * 60_000) return store.scheduleReply(accountId, fanId, 60_000);
+  if (isBusy(err) && last && Date.now() - last.created_at < 10 * 60_000) return store.scheduleReply(accountId, fanId, 60_000);
   await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
-/** An old chat that could not be written is no emergency: nobody gets it, and the next batch may take it again. */
+/** An old chat that could not be written is no emergency: it waits in the line while the service is busy, else the next batch may take it again. */
 async function oldChatFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
   console.error(`[worker] old chat ${accountId}/${fanId}:`, err);
+  if (isBusy(err) && (await store.retryWaiting(accountId, fanId, 60_000))) return;
   await store.releaseWaiting(accountId, fanId);
 }
 

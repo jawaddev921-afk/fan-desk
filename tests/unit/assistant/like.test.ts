@@ -329,6 +329,26 @@ test("waiting chats: a batch gets drafts, the biggest spender first, never sent 
   assert.equal(sends.length, sent);
   assert.equal((await getFan(A, "90804"))!.mode, "human"); // a minor: a person, no draft
 
+  // the service is busy: he stays in the line, which waits a minute, and nobody is handed over
+  await store.startWaiting(A, 0, 50, 0);
+  busy = true;
+  try {
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+  } finally {
+    busy = false;
+  }
+  const again = await db.one<{ fan_id: string; run_at: number; old_chat: boolean }>("SELECT fan_id, run_at, old_chat FROM reply_jobs WHERE account_id = ?", [A]);
+  assert.deepEqual([again?.fan_id, again?.old_chat, again!.run_at > Date.now() + 30_000], ["90803", true, true]);
+  // it names a price in a chat of 40 days ago: a plain opener instead
+  reply = "hey stranger, the set is $6.99, want it?";
+  await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+  await runWorkerTick();
+  reply = "";
+  assert.doesNotMatch((await db.one<{ text: string }>("SELECT text FROM outbox WHERE account_id = ? AND fan_id = '90803'", [A]))!.text, /\$/);
+  await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id = '90803'", [A]);
+  await db.run("UPDATE fans SET catch_up_at = NULL WHERE account_id = ? AND fan_id = '90803'", [A]);
+
   // no credits: nobody is handed over, and he can be picked again
   await store.startWaiting(A, 0, 50, 0);
   await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);

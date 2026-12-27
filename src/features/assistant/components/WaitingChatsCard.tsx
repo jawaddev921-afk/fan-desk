@@ -7,7 +7,7 @@ import type { WaitingChatsView } from "../types.ts";
 import { Loading } from "@/components/common/Loading.tsx";
 import { Select } from "@/components/common/Select.tsx";
 
-const COUNTS = ["10", "25", "50"].map((n) => ({ value: n, label: `${n} drafts` }));
+const COUNTS = ["10", "25", "50", "200"].map((n) => ({ value: n, label: `${n} drafts` }));
 
 /** Fans who wrote before Jazz was on and never got an answer: she writes them drafts, a batch at a time. */
 export function WaitingChatsCard() {

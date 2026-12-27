@@ -251,6 +251,13 @@ export async function startWaiting(accountId: string, since: number, count: numb
   );
   return picked.length;
 }
+/** The model asks to slow down: this one goes back to the front and the whole line moves up, so fans who write now keep the room. False = in the line for a day already. */
+export async function retryWaiting(accountId: string, fanId: string, waitMs: number, now = Date.now()): Promise<boolean> {
+  if (!(await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND fan_id = ? AND catch_up_at > ?", [accountId, fanId, now - DAY]))) return false;
+  await db.run("UPDATE reply_jobs SET run_at = run_at + ? WHERE account_id = ? AND old_chat", [waitMs, accountId]);
+  await db.run("INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) VALUES (?, ?, ?, true) ON CONFLICT (account_id, fan_id) DO NOTHING", [accountId, fanId, now + waitMs]);
+  return true;
+}
 /** Jazz could not write this one: the next batch may take him again. */
 export const releaseWaiting = (accountId: string, fanId: string) => db.run("UPDATE fans SET catch_up_at = NULL WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
 
