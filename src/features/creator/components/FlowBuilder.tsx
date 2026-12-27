@@ -1,6 +1,6 @@
 "use client";
 import { ConfirmBox } from "@/components/common/Dialogs.tsx";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AI_NAME } from "@/config/ai.ts";
 import { ArrowLeftIcon, ClockIcon, CopyIcon, FilterIcon, FitIcon, GearIcon, LockIcon, MailIcon, MergeIcon, MinusIcon, PlayCircleIcon, PlusIcon, TagIcon, TrashIcon } from "@/components/common/icons.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
@@ -17,11 +17,20 @@ type Ctx = { nodes: FlowNode[]; locked: boolean; canMerge: boolean; add: (parent
 /** The "+" on a line: opens the list of steps that can be added there. */
 function Plus({ ctx, parent, branch }: { ctx: Ctx; parent: string; branch: FlowNode["branch"] }) {
   const [menu, setMenu] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => { // a click anywhere else (another "+" too) or Escape closes it: one list open at a time
+    if (!menu) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setMenu(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [menu]);
   if (ctx.locked) return <span className="fl-line" />;
   return (
     <span className="fl-edge">
       <span className="fl-line" />
-      <span className="fl-add">
+      <span className="fl-add" ref={box}>
         <button type="button" aria-label="Add a step" aria-expanded={menu} onClick={() => setMenu(!menu)}><PlusIcon /></button>
         {menu && <div className="fl-menu" role="menu">{ADD.filter(([k]) => k !== "merge" || ctx.canMerge).map(([k, label]) => <button type="button" role="menuitem" key={k} className={`fl-item ${k}`} onClick={() => { setMenu(false); ctx.add(parent, branch, k); }}>{ICON[k]} {label}</button>)}</div>}
       </span>
