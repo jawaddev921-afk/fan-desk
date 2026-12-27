@@ -781,10 +781,24 @@ async function replyFailed(accountId: string, fanId: string, err: unknown): Prom
   await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
-/** An old chat that could not be written is no emergency: it waits in the line while the service is busy, else the next batch may take it again. */
+/** An old chat that could not be written is no emergency: it is tried again in a minute (the service is busy) or in 6 hours (no credits, an error), and after a day the next batch may take it. */
+const OLD_CHAT_RETRY_MS = 6 * 60 * 60 * 1000;
+export const OLD_CHAT_GAP_MS = 20_000;
+const OLD_CHAT_LINE = 200;
+/** Handle chats is on: whoever wrote in the last 30 days and got no answer gets a draft without anyone asking. The first 12 hours belong to the normal reply. */
+export async function runWaitingChats(now = Date.now()): Promise<void> {
+  const state = singleton("waiting-check", () => ({ at: 0 }));
+  if (now - state.at < BUMP_CHECK_MS) return;
+  state.at = now;
+  for (const { account_id: id } of await store.accountsOnJazz()) {
+    if (!(await creatorEnabled(id))) continue;
+    const room = OLD_CHAT_LINE - (await store.waitingLeft(id));
+    if (room > 0) await store.startWaiting(id, now - 30 * DAY_MS, room, OLD_CHAT_GAP_MS, now - STALE_MS);
+  }
+}
 async function oldChatFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
   console.error(`[worker] old chat ${accountId}/${fanId}:`, err);
-  if (isBusy(err) && (await store.retryWaiting(accountId, fanId, 60_000))) return;
+  if (await store.retryWaiting(accountId, fanId, isBusy(err) ? 60_000 : OLD_CHAT_RETRY_MS, isBusy(err))) return;
   await store.releaseWaiting(accountId, fanId);
 }
 
@@ -1022,6 +1036,7 @@ export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
   });
   await step("checks", async () => {
     await within(limitMs, runEscalations()).catch((err) => console.error("[worker] escalations:", err));
+    await within(limitMs, runWaitingChats()).catch((err) => console.error("[worker] waiting chats:", err));
     await within(limitMs, runQuietBumps()).catch((err) => console.error("[worker] bumps:", err));
     await within(limitMs, syncScriptEvents()).catch((err) => console.error("[worker] script events:", err));
     await within(limitMs, runExpiredScripts()).catch((err) => console.error("[worker] expired:", err));
@@ -1038,6 +1053,7 @@ export function startAssistant({ loop }: { loop: boolean }): void {
   state.started = true;
   bus.on("fan:message", (accountId, fanId, opts) => store.scheduleReply(accountId, fanId, opts.delayMs ?? config.replyDebounceMs));
   bus.on("fan:message", store.dropBumps);
+  bus.on("ai:off", store.stopWaiting);
   bus.on("ai:off", clearChatAi); // "Handle chats" switched off stops every chat, also the ones switched on one by one
   bus.on("fan:typing", (accountId, fanId) => store.delayReplyIfPending(accountId, fanId, 8000));
   bus.on("fan:human", store.cancelAssistantWork);

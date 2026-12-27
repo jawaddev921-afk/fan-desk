@@ -225,36 +225,43 @@ export const dueReplyJobs = () =>
   );
 
 // ---- waiting chats: his message is the last one and Jazz never answered it, because he wrote before she was on
-/** With Jazz, a fan (not a creator or promotion), subscription not over, no draft or reply on its way, not picked before for this message. */
+/** With Jazz, a fan (not a creator or promotion), subscription not over, no draft since (also not a rejected one), no reply on its way, not picked before for this message. */
 const WAITING = `FROM fans f JOIN LATERAL (SELECT m.direction, m.created_at FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id AND m.source <> 'system' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) last ON true
   WHERE f.account_id = ? AND f.has_chat AND f.last_message_at IS NOT NULL AND f.mode = 'assistant' AND last.direction = 'in' AND (f.expires_at IS NULL OR f.expires_at > ?) AND COALESCE(f.catch_up_at, 0) < last.created_at AND NOT ${NOT_A_FAN}
-    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status IN ('draft', 'queued', 'sending'))
+    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND (o.status IN ('draft', 'queued', 'sending') OR o.created_at >= last.created_at))
     AND NOT EXISTS (SELECT 1 FROM reply_jobs j WHERE j.account_id = f.account_id AND j.fan_id = f.fan_id)`;
 /** How many wait, by the age of his message, and how many of the last batch Jazz still has to write. */
 export async function waitingCounts(accountId: string, now = Date.now()) {
   const [n, left] = await Promise.all([
-    db.one<{ d7: number; d30: number; d90: number; all: number; paid: number }>(
-      `SELECT COUNT(*) FILTER (WHERE last.created_at > ?) AS d7, COUNT(*) FILTER (WHERE last.created_at > ?) AS d30, COUNT(*) FILTER (WHERE last.created_at > ?) AS d90, COUNT(*) AS "all", COUNT(*) FILTER (WHERE f.total_spend > 0) AS paid ${WAITING}`,
-      [now - 7 * DAY, now - 30 * DAY, now - 90 * DAY, accountId, now],
+    db.one<{ d30: number; d90: number; all: number; paid: number }>(
+      `SELECT COUNT(*) FILTER (WHERE last.created_at > ?) AS d30, COUNT(*) FILTER (WHERE last.created_at > ?) AS d90, COUNT(*) AS "all", COUNT(*) FILTER (WHERE f.total_spend > 0) AS paid ${WAITING}`,
+      [now - 30 * DAY, now - 90 * DAY, accountId, now],
     ),
-    db.one<{ n: number }>("SELECT COUNT(*) AS n FROM reply_jobs WHERE account_id = ? AND old_chat", [accountId]),
+    waitingLeft(accountId),
   ]);
-  return { ...n!, left: left!.n };
+  return { ...n!, left };
 }
-/** Picks the next `count` of them, whoever spent most first, one every `gapMs`: the model and OnlyFans are asked slowly. */
-export async function startWaiting(accountId: string, since: number, count: number, gapMs: number, now = Date.now()): Promise<number> {
+/** Picks the next `count` of them who wrote between `since` and `until`, whoever spent most first, one every `gapMs` behind those already in the line: the model and OnlyFans are asked slowly. */
+export async function startWaiting(accountId: string, since: number, count: number, gapMs: number, until = Date.now(), now = Date.now()): Promise<number> {
   const picked = await db.all<{ fan_id: string }>(
-    `WITH next AS (SELECT f.fan_id, row_number() OVER (ORDER BY f.total_spend DESC NULLS LAST, last.created_at DESC) - 1 AS nr ${WAITING} AND last.created_at > ? ORDER BY nr LIMIT ?),
+    `WITH next AS (SELECT f.fan_id, row_number() OVER (ORDER BY f.total_spend DESC NULLS LAST, last.created_at DESC) - 1 AS nr ${WAITING} AND last.created_at > ? AND last.created_at <= ? ORDER BY nr LIMIT ?),
           marked AS (UPDATE fans SET catch_up_at = ? FROM next WHERE fans.account_id = ? AND fans.fan_id = next.fan_id)
-     INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) SELECT ?::text, fan_id, ?::bigint + nr * ?::bigint, true FROM next ON CONFLICT (account_id, fan_id) DO NOTHING RETURNING fan_id`,
-    [accountId, now, since, count, now, accountId, accountId, now, gapMs],
+     INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) SELECT ?::text, fan_id, ?::bigint + (nr + (SELECT COUNT(*) FROM reply_jobs l WHERE l.account_id = ? AND l.old_chat)) * ?::bigint, true FROM next ON CONFLICT (account_id, fan_id) DO NOTHING RETURNING fan_id`,
+    [accountId, now, since, until, count, now, accountId, accountId, now, accountId, gapMs],
   );
   return picked.length;
 }
-/** The model asks to slow down: this one goes back to the front and the whole line moves up, so fans who write now keep the room. False = in the line for a day already. */
-export async function retryWaiting(accountId: string, fanId: string, waitMs: number, now = Date.now()): Promise<boolean> {
+export const waitingLeft = async (accountId: string) => (await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM reply_jobs WHERE account_id = ? AND old_chat", [accountId]))!.n;
+/** The accounts where Jazz answers every fan. */
+export const accountsOnJazz = () => db.all<{ account_id: string }>("SELECT account_id FROM accounts WHERE ai_enabled = 1");
+/** Handle chats went off: the line stops, and whoever stood in it waits again. */
+export async function stopWaiting(accountId: string): Promise<void> {
+  await db.run("WITH gone AS (DELETE FROM reply_jobs WHERE account_id = ? AND old_chat RETURNING fan_id) UPDATE fans SET catch_up_at = NULL FROM gone WHERE fans.account_id = ? AND fans.fan_id = gone.fan_id", [accountId, accountId]);
+}
+/** Jazz could not write this one now: he is tried again after `waitMs`. `everyone` = the service asks to slow down, so the whole line waits and fans who write now keep the room. False = in the line for a day already. */
+export async function retryWaiting(accountId: string, fanId: string, waitMs: number, everyone: boolean, now = Date.now()): Promise<boolean> {
   if (!(await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND fan_id = ? AND catch_up_at > ?", [accountId, fanId, now - DAY]))) return false;
-  await db.run("UPDATE reply_jobs SET run_at = run_at + ? WHERE account_id = ? AND old_chat", [waitMs, accountId]);
+  if (everyone) await db.run("UPDATE reply_jobs SET run_at = run_at + ? WHERE account_id = ? AND old_chat", [waitMs, accountId]);
   await db.run("INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) VALUES (?, ?, ?, true) ON CONFLICT (account_id, fan_id) DO NOTHING", [accountId, fanId, now + waitMs]);
   return true;
 }

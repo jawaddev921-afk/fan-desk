@@ -14,7 +14,7 @@ import { creatorEnabled, runListSyncs, runSpendFill } from "../creator/service.t
 import { handBack, purgeOldData, requireFanId, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import { ApproveBody, ReplyBody } from "./schema.ts";
-import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runAutoFacts, runSenderChecks, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
+import { checkLength, estimateCostUsd, OLD_CHAT_GAP_MS, fillFacts, previewReply, quickFacts, runAutoFacts, runSenderChecks, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
 
 /** The outbox item named in the URL, only if its account belongs to the logged-in user or is assigned to them as a chatter. */
 async function ownedItem(ctx: Ctx) {
@@ -58,18 +58,16 @@ export const shadowHandler: Handler = async (ctx) => {
   return { days: 30, ...(await shadowReport(account.account_id)) };
 };
 
-const OLD_CHAT_GAP_MS = 20_000;
 export const waitingChatsHandler: Handler = async (ctx) => {
   const account = await requireAccountAccess(ctx, "izzy.setup_settings");
   return store.waitingCounts(account.account_id);
 };
-/** Jazz writes a draft for the next `count` fans who still wait. Nothing is sent: a person approves each one. `days` 0 = however old. */
+/** Those of the last 30 days get a draft by themselves (`runWaitingChats`); this asks for `count` older ones. Nothing is sent: a person approves each one. `days` 0 = however old. */
 export const answerWaitingHandler: Handler = async (ctx) => {
-  const { days, count } = parseBody(z.object({ days: z.union([z.literal(0), z.literal(7), z.literal(30), z.literal(90)]), count: z.number().int().min(1).max(200) }), await ctx.json());
+  const { days, count } = parseBody(z.object({ days: z.union([z.literal(0), z.literal(90)]), count: z.number().int().min(1).max(200) }), await ctx.json());
   const account = await requireAccountAccess(ctx, "izzy.setup_settings");
   if (account.ai_enabled !== 1 || !(await creatorEnabled(account.account_id))) throw new HttpError(409, `Switch "Handle chats with AI" on in the Creator tab first.`);
   await requireWriter(account.user_id);
-  if ((await store.waitingCounts(account.account_id)).left) throw new HttpError(409, `${AI_NAME} is still writing the last batch.`);
   await store.startWaiting(account.account_id, days ? Date.now() - days * 24 * 60 * 60 * 1000 : 0, count, OLD_CHAT_GAP_MS);
   return store.waitingCounts(account.account_id);
 };

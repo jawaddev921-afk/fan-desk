@@ -48,7 +48,7 @@ const inbox = await import("../../../src/features/inbox/service.ts");
 const inboxQueries = await import("../../../src/features/inbox/queries.ts");
 const { getFan } = inboxQueries;
 const store = await import("../../../src/features/assistant/queries.ts");
-const { jazzIsWriting, runSenderChecks, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
+const { jazzIsWriting, runSenderChecks, runWaitingChats, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
 startAssistant({ loop: false });
 
 after(async () => {
@@ -312,7 +312,7 @@ test("waiting chats: a batch gets drafts, the biggest spender first, never sent 
   const before = await store.waitingCounts(A);
   assert.ok(before.all >= 4 && before.d30 < before.all);
   await db.run(`UPDATE fans SET catch_up_at = ? WHERE account_id = ? AND fan_id NOT IN ${only}`, [Date.now(), A]); // the other tests' fans
-  assert.deepEqual(await store.waitingCounts(A), { d7: 2, d30: 3, d90: 4, all: 4, paid: 1, left: 0 });
+  assert.deepEqual(await store.waitingCounts(A), { d30: 3, d90: 4, all: 4, paid: 1, left: 0 });
 
   assert.equal(await store.startWaiting(A, 0, 1, 20_000), 1);
   assert.deepEqual((await db.all<{ fan_id: string }>("SELECT fan_id FROM reply_jobs WHERE account_id = ?", [A])).map((j) => j.fan_id), ["90802"]);
@@ -354,7 +354,20 @@ test("waiting chats: a batch gets drafts, the biggest spender first, never sent 
   await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
   await runWorkerTick();
   assert.equal((await getFan(A, "90803"))!.mode, "assistant");
+  assert.equal((await db.one<{ run_at: number }>("SELECT run_at FROM reply_jobs WHERE account_id = ? AND fan_id = '90803'", [A]))!.run_at > Date.now() + 5 * 3_600_000, true); // tried again later
+  await store.stopWaiting(A); // Handle chats off: he waits again
   assert.equal((await store.waitingCounts(A)).all, 1);
+
+  // by itself: the last 30 days, not the first 12 hours, not a draft someone rejected
+  await old("90806", 0, 3, "are you there");
+  await old("90807", 0, 0.1, "just now");
+  await old("90808", 0, 4, "no thanks to this one");
+  await store.createOutboxItem(A, "90808", "hey", "assistant", "draft", null);
+  await db.run("UPDATE outbox SET status = 'rejected' WHERE account_id = ? AND fan_id = '90808'", [A]);
+  await runWaitingChats(Date.now() + 10 * 60_000);
+  assert.deepEqual((await db.all<{ fan_id: string }>("SELECT fan_id FROM reply_jobs WHERE account_id = ? AND old_chat", [A])).map((j) => j.fan_id), ["90806"]);
+  await store.stopWaiting(A);
+  await db.run("UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ('90806','90807','90808')", [A]);
   await db.run("UPDATE accounts SET send_mode = 'draft' WHERE account_id = ?", [A]);
   await db.run(`DELETE FROM outbox WHERE account_id = ? AND fan_id IN ${only}`, [A]);
   await db.run(`UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ${only}`, [A]);
