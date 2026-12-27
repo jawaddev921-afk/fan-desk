@@ -18,9 +18,9 @@ import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf
 import { bumpAccountIds } from "../creator/queries.ts";
 import { alertLevelsSince, getAccount, getConnection, lastWarning, replyMinutesOf, type Account } from "../accounts/queries.ts";
 import { parseSettings, type MenuItem, type Settings } from "../accounts/schema.ts";
-import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isCreatorChat, markEventSeen, outgoingCount, jazzMessages, MADE_UP_PURCHASE, MADE_UP_QUIET, recentMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
+import { addFact, addMessage, boughtMedia, CHAT_STARTS_OVER, clearChatAi, factsOf, getFan, hasAutoChats, isNotAFan, markEventSeen, outgoingCount, jazzMessages, MADE_UP_PURCHASE, MADE_UP_QUIET, recentMessages, saveAnalysis, setChatMode, setFanMode, startedOverAt, upsertFan, upsertRoster, type Fan, type Message } from "../inbox/queries.ts";
 import { FACTS_SCHEMA, factsBlock, groundedFacts, MAX_FACTS_PER_FAN, parseFacts, quickNotes, quickPreferences, selfSentences } from "../inbox/schema.ts";
-import { afterPayment, recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
+import { afterPayment, checkSender, judgeSenders, recordHumanReply, refreshConversation, rescore, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import type { OutboxItem } from "./queries.ts";
 
@@ -406,7 +406,8 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   const fan = await getFan(accountId, fanId);
   if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId))) return; // AI off or a person has the fan: no analysis, no cost
   if (!(await getConnection(account.user_id))) return;
-  if (!fan.ai_on && (await isCreatorChat(accountId, fanId))) return; // another creator promoting herself, not a fan: no draft and no hand-off, unless Jazz was switched on for this chat
+  await within(REFRESH_LIMIT_MS, checkSender(account, fanId)).catch((err) => console.error(`[worker] profile ${accountId}/${fanId}:`, err));
+  if (!fan.ai_on && (await isNotAFan(accountId, fanId))) return; // another creator or a promotion, not a fan: no draft and no hand-off, unless Jazz was switched on for this chat
   const excluded = await targetingVerdict(account.user_id, accountId, fanId); // the "Choose who messages" rules
   if (excluded) {
     await setFanMode(accountId, fanId, "human", `Targeting: ${excluded}`);
@@ -617,7 +618,7 @@ async function scriptOnEvent(accountId: string, fanId: string, event: ScriptEven
   if (!hits.length) return false;
   const [account, found, run] = await Promise.all([getAccount(accountId), getFan(accountId, fanId), store.scriptRun(accountId, fanId)]);
   const fan = found && isPayment(event) ? { ...found, mode: "assistant" as const } : found; // the payment itself put him with a person: she still thanks him
-  if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId)) || (!fan.ai_on && (await isCreatorChat(accountId, fanId)))) return false;
+  if (!account || !fan || !answers(account, fan) || !(await creatorEnabled(accountId)) || (!fan.ai_on && (await isNotAFan(accountId, fanId)))) return false;
   const current = run && !run.done ? scripts.find((s) => s.id === run.script_id) : undefined;
   const waiting = !!run && !!current && !expired(run, current);
   if (waiting && !isPayment(event)) return false; // one at a time; only a payment script takes over from one that waits
@@ -724,7 +725,7 @@ async function runScriptSteps(): Promise<void> {
       const [account, fan, scripts, out] = await Promise.all([getAccount(accountId), getFan(accountId, fanId), liveScripts(accountId), run.outbox_id ? store.getOutboxItem(run.outbox_id) : undefined]);
       const script = scripts.find((s) => s.id === run.script_id);
       const wait = script ? (waitOf(script, run.step) ?? 0) : 0;
-      if (!account || !fan || !script || !answers(account, forRun(run, fan)) || !(await creatorEnabled(accountId))) { await store.endScript(accountId, fanId); continue; }
+      if (!account || !fan || !script || !answers(account, forRun(run, fan)) || !(await creatorEnabled(accountId)) || (!fan.ai_on && (await isNotAFan(accountId, fanId)))) { await store.endScript(accountId, fanId); continue; }
       if (out && ["draft", "queued", "sending"].includes(out.status) && !expired(run, script)) { await store.scriptStepAt(accountId, fanId, Date.now() + (out.status === "draft" ? 60_000 : 5_000)); continue; }
       if (out?.status === "sent" && out.updated_at + wait > Date.now()) { await store.scriptStepAt(accountId, fanId, out.updated_at + wait); continue; }
       const history = await jazzMessages(accountId, fanId, 30);
@@ -1049,6 +1050,7 @@ export function startAssistant({ loop }: { loop: boolean }): void {
     setInterval(() => void step("spend", () => runSpendFill()).catch((err) => console.error("[spend]", err)), 20000);
     setInterval(() => void step("lists", () => runListSyncs()).catch((err) => console.error("[lists]", err)), 3000); // copies fan lists from OnlyFans a few pages at a time
     setInterval(() => void step("poll", () => runInboxPolls()).catch((err) => console.error("[poll]", err)), 1000); // an account is looked at once a minute (or right after a webhook about pictures)
+    setInterval(() => void step("senders", () => runSenderChecks()).catch((err) => console.error("[senders]", err)), 60_000);
     setInterval(() => void step("facts", () => runAutoFacts()).catch((err) => console.error("[facts]", err)), 60_000); // apart from the tick: an AI read takes seconds and must not hold up the sends
   }
 }
@@ -1123,6 +1125,12 @@ const AUTO_AI_ACTIVE_MS = 30 * DAY_MS;
 const AUTO_AI_EVERY_MS = 12 * 60 * 60 * 1000; // one fan is read by the AI at most twice a day, however much he writes
 const AUTO_AI_PER_DAY = 200; // per account: the owner's key pays for every read
 const autoFactsState = () => singleton("auto-facts", () => ({ running: false }));
+
+/** Tells creators and promotions apart in every chat with something new, and takes back what Jazz had drafted to them. */
+export async function runSenderChecks(): Promise<void> {
+  await judgeSenders();
+  await store.dropDraftsToCreators();
+}
 
 /** Finds notes and preferences without anyone pressing a button. A chat is marked read before it is read, so one that fails is not tried again every minute (the fan's next message brings it back). */
 export async function runAutoFacts(): Promise<void> {

@@ -9,10 +9,10 @@ import { apiMessage } from "../../lib/integrations/ofmapi.ts";
 import { claimPayments, deleteOldAlerts, claimPolls, claimRosters, claimRunningSyncs, getAccount, recordPaymentError, recordRosterError, recordSyncError, savePaymentProgress, startDuePayments, requestPoll, saveRosterProgress, saveSyncProgress, setAccountNote, startAccountSync, startDueRosters, startRoster, pauseImport, resumeImport, type Account } from "../accounts/queries.ts";
 import { AI_NAME } from "../../config/ai.ts";
 import { rateLimit } from "../auth/service.ts";
-import { readMessage } from "./schema.ts";
+import { isPromoBio, isPromoChat, readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setChatMode, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, chatsToJudge, markCreators, savePromo, saveProfile, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setChatMode, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -205,6 +205,25 @@ export async function runRosterSteps(opts: { paceMs?: number; budgetMs?: number 
   } while (Date.now() < until);
 }
 
+// ---- who is not a fan: another creator (OnlyFans says so on the account) or a promotion (most of what he writes)
+/** Reads his profile once, then looks at what he wrote: call it before Jazz answers. A profile that cannot be read now is tried again at his next message. */
+export async function checkSender(account: Account, fanId: string): Promise<void> {
+  const fan = await getFan(account.account_id, fanId);
+  if (fan && fan.profile_at == null) {
+    const r = await (await apiFor(account.user_id)).users(account.account_id, [fanId]);
+    const u = r.ok && Array.isArray(r.body?.users) ? r.body.users.find((x: any) => String(x?.id) === fanId) : null;
+    if (u) await saveProfile(account.account_id, fanId, u.isPerformer === true || u.isVerified === true, isPromoBio(typeof u.about === "string" ? htmlToText(u.about) : ""));
+  }
+  await judgeSenders({ accountId: account.account_id, fanId });
+}
+
+const JUDGE_PER_RUN = 1000;
+/** The promo rule on every chat with something new (or on one chat). */
+export async function judgeSenders(only?: { accountId: string; fanId: string }): Promise<void> {
+  const chats = await chatsToJudge(only ? 1 : JUDGE_PER_RUN, only);
+  if (chats.length) await savePromo(chats.map((c) => ({ account_id: c.account_id, fan_id: c.fan_id, promo: isPromoChat(c.texts, c.own, c.bio_promo), seen: c.seen })));
+}
+
 // ---- the payment ledger: every tip and purchase of the account, whoever the fan is
 // One request reads PAY_PAGES pages (10 payments each), newest first, and the next waits the pace. After the first full walk, a later walk stops at the first page it already knows.
 const PAY_PAGES = 5;
@@ -261,6 +280,7 @@ async function rosterStep(account: Account, paceMs: number): Promise<void> {
   if (!r.ok) throw new HttpError(502, `OFMAPI error: ${apiMessage(r)}`);
   const fans: any[] = Array.isArray(r.body?.fans) ? r.body.fans : [];
   await upsertRoster(account.account_id, fans.filter((f) => isFanId(f?.id)).map((f) => ({ id: String(f.id), username: f.username ? String(f.username) : null, name: f.name ? htmlToText(String(f.name)) : null, avatar: typeof f.avatar === "string" ? f.avatar : null, subscribedAt: rosterStamp(f.subscribedAt), expiresAt: rosterStamp(f.subscriptionExpiresAt) })));
+  await markCreators(account.account_id, fans.filter((f) => f?.isVerified === true).map((f) => String(f.id)));
   const count = account.roster_count + fans.length;
   const cursor = r.body?.cursor != null ? String(r.body.cursor) : null;
   const finished = !fans.length || !r.body?.hasMore || cursor == null || count >= ROSTER_MAX;
@@ -641,6 +661,9 @@ export async function handleWebhook(userId: number, body: any, idempotencyKey: s
   if (!account || account.user_id !== userId) return; // tenant isolation: ignore other people's accounts
   // "Came online" is one event per visit of every fan: too many ids to store for 30 days, and a repeat does no harm (a fan is not bumped twice).
   if (event !== "users.online" && !(await markSeen(userId, idempotencyKey ?? body?.event_id, event))) return;
+
+  const other = p.fan ?? p.user ?? p.message?.user;
+  if (isFanId(other?.id) && (other.is_verified === true || other.is_performer === true)) await markCreators(accountId, [String(other.id)]);
 
   switch (event) {
     case "messages.received": {

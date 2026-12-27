@@ -24,6 +24,8 @@ export type FanView = {
   expires_at?: number | null;
   /** Whether the fan has a chat (the inbox lists only those; the roster also has subscribers who never wrote). */
   has_chat?: boolean;
+  /** When his profile was read (once), to tell creators from fans. */
+  profile_at?: number | null;
   stats_at?: number | null;
   stats_v?: number | null;
   /** A nickname the team gave him. */
@@ -40,6 +42,8 @@ export type FanView = {
   assigned_by_name?: string | null;
   /** The text of the newest message in the chat (the list shows it as a preview). */
   last_text?: string | null;
+  /** Not a fan: another creator, or someone promoting other pages. Jazz leaves the chat alone. */
+  sender?: "creator" | "promo" | null;
 };
 /** One thing known about a fan: a preference tag (no label) or a labelled note ("Pets: a dog called Moose"). */
 export type FactView = { id: number; kind: "preference" | "note"; label: string | null; text: string; source: "ai" | "manual"; created_at?: number };
@@ -56,7 +60,7 @@ export type FlowRunView = { id: number; flow_name: string; status: "running" | "
 export type InboxTab = "reply" | "escalated" | "hot" | "cooling";
 
 /** The inbox filters (SuperCreator's Filters panel): spend range, subscribed within N days, and hiding the chats Jazz is handling. */
-export type FanFilter = { tab?: InboxTab; q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number; /** only these fans */ only?: string[] };
+export type FanFilter = { tab?: InboxTab; q?: string | null; tier?: string | null; min?: number; max?: number; within?: number; hideAi?: boolean; hideCreators?: boolean; sort?: "recent" | "oldest" | "spend" | "least" | "newest_fans" | "oldest_fans"; unreadFirst?: boolean; assigned?: "unassigned" | "me" | "any"; assignedTo?: number; /** only these fans */ only?: string[] };
 /** A fan in a list, with how many AI drafts wait for a person. */
 export type FanRow = FanView & { pending: number; /** His newest message is not answered yet (the last one in the chat is from him). */ unread: boolean };
 

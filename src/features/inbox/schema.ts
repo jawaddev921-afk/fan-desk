@@ -177,3 +177,18 @@ export function previewOf(text: string | null | undefined): string {
   if (n.kind === "empty") return "";
   return n.text.replace(/\s+/g, " ").trim();
 }
+
+// ---- promotions: messages that offer to trade shoutouts or send him to somebody else's page
+const PAGE_LINK = /onlyfans\.com\/(?:\d+\/)?@?([\w.-]+)/gi;
+const TRADE = /\b(s4s|sfs|share ?(4|for) ?share|friend ?list|wall ?posts?|mass ?dms?|list trade)\b|#ad\b|\bpromo (for \d|on my|to my|swap|trade)|\b(free|paid) shout ?-?outs?\b|\bshout ?-?outs? (on|to) my\b/i;
+const BIO_PROMO = /\b(promos?|promotion|agency|management|traffic|shout ?-?outs?)\b/i;
+/** Whether a text sends him to another OnlyFans page. A link to her own page or to one of her posts is a fan asking about it. */
+const linksElsewhere = (text: string, own: string | null): boolean =>
+  [...text.matchAll(PAGE_LINK)].some((m) => !/^\d+$/.test(m[1]!) && m[1]!.toLowerCase() !== own?.toLowerCase());
+const promotes = (text: string, own: string | null): boolean => TRADE.test(text) || linksElsewhere(text, own);
+export const isPromoBio = (about: string): boolean => promotes(about, null) || BIO_PROMO.test(about);
+/** Whether a chat is a promotion: at least half of what he wrote promotes. With a profile that promotes too, a bare link or @name is enough. */
+export function isPromoChat(texts: string[], own: string | null, bioPromo: boolean): boolean {
+  const hits = texts.filter((t) => promotes(t, own) || (bioPromo && /https?:|(^|\s)@\w{3,}/i.test(t.replace(PAGE_LINK, "")))).length;
+  return hits > 0 && hits * 2 >= texts.length;
+}

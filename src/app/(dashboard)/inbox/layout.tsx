@@ -34,8 +34,8 @@ const SORTS = [["recent", "Newest First"], ["oldest", "Oldest First"], ["spend",
 type Sort = (typeof SORTS)[number][0];
 const SUPER_FAN_SPEND = 200; // "Super Fans" here = fans who spent $200 or more
 const WITHIN = [["", "All"], ["0.0417", "1h"], ["0.5", "12h"], ["1", "1d"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["365", "1y"]] as const;
-type Filters = { min: string; max: string; within: string; hideAi: boolean; hideRead: boolean; hideAnswered: boolean };
-const NO_FILTERS: Filters = { min: "", max: "", within: "", hideAi: false, hideRead: false, hideAnswered: false };
+type Filters = { min: string; max: string; within: string; hideAi: boolean; hideCreators: boolean; hideRead: boolean; hideAnswered: boolean };
+const NO_FILTERS: Filters = { min: "", max: "", within: "", hideAi: false, hideCreators: false, hideRead: false, hideAnswered: false };
 const SPEND_TOP = 5000;
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -50,6 +50,7 @@ const ChatRow = memo(function ChatRow({ f, selected, aiEnabled }: { f: FanRow; s
       tags={
         <>
           {f.pending > 0 && <span className="tag need">{f.pending} to review</span>}
+          {f.sender && <span className="tag ai">{f.sender === "creator" ? "Creator" : "Promo"}</span>}
           {f.mode === "human" && <span className="tag human">with a person</span>}
           {f.mode === "assistant" && (f.ai_mode === "auto" ? <span className="tag need">Auto-send</span> : f.ai_on && !aiEnabled && <span className="tag ai">{AI_NAME} on</span>)}
           {f.remind_at != null && f.remind_at <= Date.now() && <span className="tag need">Reminder</span>}
@@ -113,7 +114,7 @@ export default function InboxLayout() {
     if (!accountId) return;
     let live = true;
     const load = () => {
-      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }), ...(review ? { review: "1" } : tab !== "all" && { tab }) });
+      const p = new URLSearchParams({ sort, ...(search.trim() && { q: search.trim() }), ...(unreadFirst && { unreadFirst: "1" }), ...(filters.min && { min: filters.min }), ...(filters.max && { max: filters.max }), ...(filters.within && { within: filters.within }), ...(filters.hideAi && { hideAi: "1" }), ...(filters.hideCreators && { hideCreators: "1" }), ...(review ? { review: "1" } : tab !== "all" && { tab }) });
       if (assignedFilter === "user" && assignedTo) p.set("assignedTo", assignedTo);
       else if (assignedFilter) p.set("assigned", assignedFilter);
       void call<FanRow[]>("GET", `/api/accounts/${enc(accountId)}/fans?${p}`)
@@ -179,7 +180,7 @@ export default function InboxLayout() {
                       <label className="row"><span className="grow">Hide chats handled by {AI_NAME}</span><input type="checkbox" role="switch" checked={filters.hideAi} onChange={(e) => setFilters({ ...filters, hideAi: e.target.checked })} /></label>
                       <label className="row"><span className="grow">Hide answered fans</span><input type="checkbox" role="switch" checked={filters.hideAnswered} onChange={(e) => setFilters({ ...filters, hideAnswered: e.target.checked })} /></label>
                       <label className="row"><span className="grow">Hide expired</span><input type="checkbox" role="switch" disabled title="Expired fans are not told apart yet" /></label>
-                      <label className="row"><span className="grow">Hide creators</span><input type="checkbox" role="switch" disabled title="Other creators are not told apart yet" /></label>
+                      <label className="row"><span className="grow">Hide creators and promos</span><input type="checkbox" role="switch" checked={filters.hideCreators} onChange={(e) => setFilters({ ...filters, hideCreators: e.target.checked })} /></label>
                       <label className="row"><span className="grow">Hide deleted fans</span><input type="checkbox" role="switch" disabled title="Deleted fans are not told apart yet" /></label>
                       <b>Assignment</b>
                       <div className="chips" role="group" aria-label="Assignment">

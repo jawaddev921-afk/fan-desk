@@ -119,6 +119,8 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
     fansSpend: (account: string, ids: string[]) => request("GET", `/accounts/${enc(account)}/fans/spend?ids=${ids.map(enc).join(",")}`),
     /** Fans whose name or username matches: `{ fans: [{ id, username, subscribedAt, subscriptionExpiresAt, ... }] }`. */
     fansSearch: (account: string, query: string) => request("GET", `/accounts/${enc(account)}/fans?pages=1&query=${enc(query)}`),
+    /** Up to 10 profiles at once: `{ users: [{ id, username, about, isVerified, isPerformer, ... }] }`. */
+    users: (account: string, ids: string[]) => request("GET", `/accounts/${enc(account)}/users?ids=${ids.map(enc).join(",")}`),
     /** The creator's OnlyFans lists: `{ lists: [{ id, name, type, usersCount }], cursor, hasMore }`. */
     lists: (account: string, cursor?: string) => request("GET", `/accounts/${enc(account)}/lists${page(cursor)}`),
     /** The fan roster (every subscriber): `{ fans: [{ id, username, name, avatar, subscribedAt, subscriptionExpiresAt }], cursor, hasMore }`. `pages` pages (10 fans each) per request. */

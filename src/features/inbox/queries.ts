@@ -42,7 +42,7 @@ export async function upsertRoster(accountId: string, rows: RosterRow[]): Promis
 }
 export const getFan = (accountId: string, fanId: string) =>
   db.one<Fan & { assigned_name: string | null; assigned_by_name: string | null }>(
-    `SELECT fans.*, u.name AS assigned_name, ab.name AS assigned_by_name
+    `SELECT fans.*, u.name AS assigned_name, ab.name AS assigned_by_name, ${SENDER} AS sender
      FROM fans
      LEFT JOIN users u ON u.id = fans.assigned_user_id
      LEFT JOIN users ab ON ab.id = fans.assigned_by_user_id
@@ -121,13 +121,38 @@ export async function jazzMessages(accountId: string, fanId: string, limit = 30)
 export const startedOverAt = async (accountId: string, fanId: string): Promise<number> =>
   (await db.one<{ at: number | null }>("SELECT MAX(created_at) AS at FROM messages WHERE account_id = ? AND fan_id = ? AND source = 'system' AND text = ?", [accountId, fanId, CHAT_STARTS_OVER]))?.at ?? 0;
 
-/** SQL: the fan `f` is another creator (see isCreatorChat). */
-export const CREATOR_CHAT = "EXISTS (SELECT 1 FROM messages c WHERE c.account_id = f.account_id AND c.fan_id = f.fan_id AND c.direction = 'in' AND c.price > 0 AND c.source <> 'system' AND c.text NOT LIKE '[tip]%')";
-/**
- * The other side of this chat is a creator, not a fan: only creators can send a priced message. Their photos and videos are not ours to show.
- * A tip is left out, in case the provider puts its amount in `price`.
- * shortcut: a creator who never sent a priced message is not recognised; store the accounts we follow when that matters.
- */
+/** SQL: the fan `f` sent a priced message, which only creators can. A tip is left out, in case the provider puts its amount in `price`. */
+const SENT_PRICED = "EXISTS (SELECT 1 FROM messages c WHERE c.account_id = f.account_id AND c.fan_id = f.fan_id AND c.direction = 'in' AND c.price > 0 AND c.source <> 'system' AND c.text NOT LIKE '[tip]%')";
+const CREATOR_CHAT = `(f.is_creator OR ${SENT_PRICED})`;
+/** SQL: the fan `f` is another creator or someone promoting, so Jazz leaves him alone (unless she is switched on for his chat). Whoever paid is a customer, whatever his account is. */
+export const NOT_A_FAN = `(${SENT_PRICED} OR ((f.is_creator OR f.is_promo) AND COALESCE(f.total_spend, 0) <= 0))`;
+/** SQL: what the chat list calls someone who is not a fan: 'creator' or 'promo', else NULL. */
+const SENDER = `CASE WHEN NOT ${NOT_A_FAN} THEN NULL WHEN ${CREATOR_CHAT} THEN 'creator' ELSE 'promo' END`.replace(/\bf\./g, "fans."); // for a query on `fans`
+export const isNotAFan = async (accountId: string, fanId: string): Promise<boolean> =>
+  (await db.one(`SELECT 1 AS yes FROM fans f WHERE f.account_id = ? AND f.fan_id = ? AND ${NOT_A_FAN}`, [accountId, fanId])) != null;
+/** OnlyFans says these accounts are creators. Never taken back. */
+export const markCreators = (accountId: string, fanIds: string[]) =>
+  db.run("UPDATE fans SET is_creator = true WHERE account_id = ? AND fan_id = ANY(?::text[]) AND NOT is_creator", [accountId, fanIds]);
+export const saveProfile = (accountId: string, fanId: string, isCreator: boolean, bioPromo: boolean) =>
+  db.run("UPDATE fans SET is_creator = is_creator OR ?, bio_promo = ?, profile_at = ? WHERE account_id = ? AND fan_id = ?", [isCreator, bioPromo, Date.now(), accountId, fanId]);
+
+export type PromoCheck = { account_id: string; fan_id: string; own: string | null; bio_promo: boolean; seen: number; texts: string[] };
+/** The chats with a message the promo rule has not seen yet (or just this one), each with his newest 30 texts. */
+export const chatsToJudge = (limit: number, only?: { accountId: string; fanId: string }) =>
+  db.all<PromoCheck>(
+    `SELECT f.account_id, f.fan_id, a.username AS own, f.bio_promo, f.last_message_at AS seen,
+            ARRAY(SELECT m.text FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id AND m.source = 'fan' AND m.text <> '' ORDER BY m.created_at DESC, m.id DESC LIMIT 30) AS texts
+     FROM fans f JOIN accounts a ON a.account_id = f.account_id
+     WHERE f.last_message_at IS NOT NULL AND ${only ? "f.account_id = ? AND f.fan_id = ?" : "f.has_chat AND f.last_message_at > COALESCE(f.promo_at, 0)"} ORDER BY f.last_message_at DESC LIMIT ?`,
+    only ? [only.accountId, only.fanId, limit] : [limit],
+  );
+export const savePromo = (rows: { account_id: string; fan_id: string; promo: boolean; seen: number }[]) =>
+  db.run(
+    `UPDATE fans SET is_promo = r.promo, promo_at = r.seen FROM unnest(?::text[], ?::text[], ?::boolean[], ?::bigint[]) AS r(account_id, fan_id, promo, seen)
+     WHERE fans.account_id = r.account_id AND fans.fan_id = r.fan_id`,
+    [rows.map((r) => r.account_id), rows.map((r) => r.fan_id), rows.map((r) => r.promo), rows.map((r) => r.seen)],
+  );
+/** The other side of this chat is a creator, not a fan. Their photos and videos are not ours to show. */
 export const isCreatorChat = async (accountId: string, fanId: string): Promise<boolean> =>
   (await db.one(`SELECT 1 AS yes FROM fans f WHERE f.account_id = ? AND f.fan_id = ? AND ${CREATOR_CHAT}`, [accountId, fanId])) != null;
 
@@ -270,6 +295,7 @@ function fanWhere(accountId: string, f: FanFilter): { where: string[]; params: u
   if (f.max != null) { where.push("fans.total_spend <= ?"); params.push(f.max); }
   if (f.within != null) { where.push("fans.subscribed_at >= ?"); params.push(Date.now() - f.within * 24 * 60 * 60 * 1000); } // a fan whose subscribe date is not read yet does not match
   if (f.hideAi) where.push("fans.mode = 'human'"); // what Jazz handles is hidden: only the chats a person owns stay
+  if (f.hideCreators) where.push(`NOT ${NOT_A_FAN.replace(/\bf\./g, "fans.")}`);
   if (f.only) { where.push("fans.fan_id = ANY(?::text[])"); params.push(f.only); }
   if (f.assigned === "unassigned") where.push("fans.assigned_user_id IS NULL");
   if (f.assigned === "me" && f.assignedTo) { where.push("fans.assigned_user_id = ?"); params.push(f.assignedTo); }
@@ -296,6 +322,7 @@ export function listFans(accountId: string, f: FanFilter = {}): Promise<(Fan & {
   return db.all<Fan & { unread: boolean; assigned_name: string | null }>(
     `SELECT fans.*, u.name AS assigned_name,
             ${LAST_IS_HIS} AS unread,
+            ${SENDER} AS sender,
             (SELECT left(m.text, 160) FROM messages m WHERE m.account_id = fans.account_id AND m.fan_id = fans.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text
      FROM fans LEFT JOIN users u ON u.id = fans.assigned_user_id WHERE ${where.join(" AND ")} ORDER BY ${f.unreadFirst ? "unread DESC, " : ""}${FAN_ORDER[f.sort ?? "recent"]} LIMIT 500`,
     params,
@@ -323,7 +350,7 @@ export async function notificationRows(accountId: string, holderId: number | nul
     db.all<{ id: number; fan_id: string; who: string; action: string; detail: string; actor: string | null; at: number }>(
       `SELECT a.id, a.fan_id, ${name} AS who, a.action, a.detail, COALESCE(NULLIF(t.display_name, ''), u.name, u.email) AS actor, a.created_at AS at
        FROM team_activity a JOIN fans f ON f.account_id = a.account_id AND f.fan_id = a.fan_id LEFT JOIN users u ON u.id = a.actor_id LEFT JOIN team_members t ON t.user_id = a.actor_id AND t.owner_id = a.owner_id
-       WHERE a.account_id = ?${mine} AND a.action IN ('fan.escalated', 'fan.warned', 'jazz.off', 'chat.taken_over') AND (a.actor_id IS NOT NULL OR NOT ${CREATOR_CHAT}) ORDER BY a.created_at DESC, a.id DESC LIMIT 100`, args),
+       WHERE a.account_id = ?${mine} AND a.action IN ('fan.escalated', 'fan.warned', 'jazz.off', 'chat.taken_over') AND (a.actor_id IS NOT NULL OR NOT ${NOT_A_FAN}) ORDER BY a.created_at DESC, a.id DESC LIMIT 100`, args),
   ]);
   return { paid, subs, events };
 }

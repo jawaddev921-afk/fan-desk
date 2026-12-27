@@ -132,7 +132,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
   const canLibrary = perms.includes("library.use");
   const canRelease = perms.includes("izzy.turn_on_escalated");
 
-  const jazzOn = fan.mode === "assistant" && (!!account?.aiEnabled || !!fan.ai_on);
+  const jazzOn = fan.mode === "assistant" && ((!!account?.aiEnabled && !fan.sender) || !!fan.ai_on);
   const sendMode = fan.ai_mode ?? account?.sendMode ?? "draft";
   const jazz = fan.mode === "human" ? "paused: a person has this chat" : jazzOn ? (sendMode === "auto" ? (account?.autoPaused ? "auto-send is paused: replies wait as drafts" : "answers this chat by itself") : "writes drafts for this chat") : "is off for this chat";
   const setSendMode = async (to: string) => {
@@ -153,6 +153,7 @@ export const Conversation = memo(function Conversation({ fanId }: { fanId: strin
           </div>
           <div className="who-sub">
             {Number(fan.total_spend) > 0 && <b className="spend">{money(fan.total_spend)} spent</b>}
+            {fan.sender && <span className="tag ai" title={`${AI_NAME} leaves this chat alone unless you switch her on here`}>{fan.sender === "creator" ? "Creator" : "Promo"}</span>}
             {fan.mode === "human" && <span className="tag human">with a person</span>}
             {detail.cooling && <span className="tag ai" title="7 days without a message, mass messages aside">Cooling</span>}
             {fan.assigned_name && <span className="who-holder" title={fan.assigned_by_name ? `Assigned by ${fan.assigned_by_name}` : undefined}><UsersIcon /> <span>{fan.assigned_name}</span></span>}

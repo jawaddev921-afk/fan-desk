@@ -14,7 +14,7 @@ import { creatorEnabled, runListSyncs, runSpendFill } from "../creator/service.t
 import { handBack, purgeOldData, requireFanId, runInboxPolls, runPaymentSteps, runRosterSteps, runSyncSteps } from "../inbox/service.ts";
 import * as store from "./queries.ts";
 import { ApproveBody, ReplyBody } from "./schema.ts";
-import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runAutoFacts, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
+import { checkLength, estimateCostUsd, fillFacts, previewReply, quickFacts, runAutoFacts, runSenderChecks, runWorkerTick, shadowReport, writeForFan, WRITE_TONES } from "./service.ts";
 
 /** The outbox item named in the URL, only if its account belongs to the logged-in user or is assigned to them as a chatter. */
 async function ownedItem(ctx: Ctx) {
@@ -79,11 +79,12 @@ export const chatJazzHandler: Handler = async (ctx) => {
   const fan = must(await getFan(account.account_id, requireFanId(ctx.params.fanId)));
   await assertOwnChat(ctx.user.id, fan.assigned_user_id);
   const accountOn = account.ai_enabled === 1;
+  const isOn = !!fan.ai_on || (accountOn && !fan.sender); // another creator or a promotion: only when switched on for this chat
   if (!on) {
     await requirePermission(ctx.user.id, ["inbox.reply", "izzy.turn_off", "izzy.turn_on_escalated"]);
     await setChatAi(account.account_id, fan.fan_id, false);
-    if (accountOn && fan.mode === "assistant") await setFanMode(account.account_id, fan.fan_id, "human", "taken over from dashboard");
-    if (fan.mode === "assistant" && (accountOn || fan.ai_on)) await recordEvent(account.user_id, ctx.user.id, "jazz.off", `turned ${AI_NAME} off for ${fan.nickname || fan.name || fan.username || fan.fan_id}`, { accountId: account.account_id, fanId: fan.fan_id });
+    if (accountOn && !fan.sender && fan.mode === "assistant") await setFanMode(account.account_id, fan.fan_id, "human", "taken over from dashboard");
+    if (fan.mode === "assistant" && isOn) await recordEvent(account.user_id, ctx.user.id, "jazz.off", `turned ${AI_NAME} off for ${fan.nickname || fan.name || fan.username || fan.fan_id}`, { accountId: account.account_id, fanId: fan.fan_id });
     return { ok: true };
   }
   if (!accountOn || sendMode) await requirePermission(ctx.user.id, "izzy.setup_settings"); // going past the account's off switch is a setting, not a hand-back
@@ -91,11 +92,11 @@ export const chatJazzHandler: Handler = async (ctx) => {
   if (!(await creatorEnabled(account.account_id))) throw new HttpError(409, `${AI_NAME} is switched off for this creator. Switch "${AI_NAME} on" on in the Creator tab first.`);
   await requireWriter(account.user_id);
   const current = fan.ai_mode ?? account.send_mode;
-  await assertMayStartAuto(ctx.user.id, { on: (accountOn || !!fan.ai_on) && !(fan.mode === "human" && sendMode), mode: current }, { on: true, mode: sendMode ?? current });
-  if (!accountOn) await setChatAi(account.account_id, fan.fan_id, true);
+  await assertMayStartAuto(ctx.user.id, { on: isOn && !(fan.mode === "human" && sendMode), mode: current }, { on: true, mode: sendMode ?? current });
+  if (!accountOn || fan.sender) await setChatAi(account.account_id, fan.fan_id, true);
   if (fan.mode === "human") await handBack(ctx.user.id, fan);
   if (sendMode) await setChatMode(account.account_id, fan.fan_id, sendMode === account.send_mode ? null : sendMode);
-  const wasOff = fan.mode === "human" || !(accountOn || fan.ai_on);
+  const wasOff = fan.mode === "human" || !isOn;
   const waiting = (await store.outboxOfFan(account.account_id, fan.fan_id)).some((o) => o.status === "draft");
   if (wasOff && !waiting) await store.scheduleReply(account.account_id, fan.fan_id, 0); // a fan who already waits is answered now, not after his next message
   return { ok: true };
@@ -127,7 +128,7 @@ export const cronTickHandler: PublicHandler = async ({ req }) => {
   if (!secret) return new Response("not found", { status: 404 });
   if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${secret}`)) return new Response("unauthorized", { status: 401 });
   const work = async () => {
-    await Promise.all([runWorkerTick(), runSyncSteps(), runInboxPolls(), runListSyncs(), runSpendFill(), runRosterSteps({ budgetMs: 45_000 }), runPaymentSteps({ budgetMs: 45_000 }), runAutoFacts()]); // a long import must not delay sends, so they run side by side
+    await Promise.all([runWorkerTick(), runSyncSteps(), runInboxPolls(), runListSyncs(), runSpendFill(), runRosterSteps({ budgetMs: 45_000 }), runPaymentSteps({ budgetMs: 45_000 }), runAutoFacts(), runSenderChecks()]); // a long import must not delay sends, so they run side by side
     if (new Date().getUTCMinutes() === 0) {
       await purgeExpiredSessions();
       await purgeOldData();

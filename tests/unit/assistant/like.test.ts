@@ -7,6 +7,7 @@ const pg = await startTestDb();
 // what the app asked the provider: messages sent, and the event lists it put on the webhook
 const sends: { fan: string; text: string }[] = [];
 const asked: string[][] = [];
+const profiles = new Map<string, object>();
 let refuse = false;
 let silent = false;
 let busy = false;
@@ -20,6 +21,7 @@ const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: handsOff, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d+)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
+  if (req.method === "GET" && url.pathname.endsWith("/users")) return json(200, { users: [profiles.get(url.searchParams.get("ids")!)].filter(Boolean) }), true;
   if (!send && req.method !== "PATCH") return false;
   let raw = "";
   req.on("data", (c) => (raw += c)).on("end", () => {
@@ -43,9 +45,10 @@ const users = await import("../../../src/features/auth/queries.ts");
 const accounts = await import("../../../src/features/accounts/queries.ts");
 const creator = await import("../../../src/features/creator/service.ts");
 const inbox = await import("../../../src/features/inbox/service.ts");
-const { getFan } = await import("../../../src/features/inbox/queries.ts");
+const inboxQueries = await import("../../../src/features/inbox/queries.ts");
+const { getFan } = inboxQueries;
 const store = await import("../../../src/features/assistant/queries.ts");
-const { jazzIsWriting, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
+const { jazzIsWriting, runSenderChecks, runWorkerTick, startAssistant } = await import("../../../src/features/assistant/service.ts");
 startAssistant({ loop: false });
 
 after(async () => {
@@ -258,6 +261,37 @@ test("a restricted topic: one warning as a draft, then a person; the grave ones 
   await db.run("INSERT INTO fans (account_id, fan_id, username, name) VALUES (?, '903', 'mia', 'Mia')", [A]);
   await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at, price) VALUES (?, '903', 'in', 'fan', 'unlock my video', 1, 12)", [A]);
   assert.deepEqual(await says(903, "let's meet up, buy my new video"), { mode: "assistant", reason: null, drafts: 0 }); // another creator: left alone
+});
+
+test("another creator or a promotion: no draft, no hand-off, no late-chat alert; a payment or the chat's own switch brings Jazz back", async () => {
+  let n = 9200;
+  const writes = async (fan: number, text: string) => {
+    n++;
+    await event("messages.received", `pr${n}`, { from_user_id: fan, conversation_id: "c", message: { id: n, text, created_at: new Date().toISOString(), user: { id: fan, username: `u${fan}`, name: "Nora" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    const f = (await inboxQueries.getFan(A, String(fan)))!;
+    const drafts = await db.all<{ status: string }>("SELECT status FROM outbox WHERE account_id = ? AND fan_id = ? AND status = 'draft'", [A, String(fan)]);
+    return { mode: f.mode, sender: f.sender, drafts: drafts.length };
+  };
+  const PROMO = "babe, can we meet? let's do S4S and friendlist https://onlyfans.com/nora_x"; // the meeting words would get a warning from a fan
+  assert.deepEqual(await writes(9040, PROMO), { mode: "assistant", sender: "promo", drafts: 0 });
+  profiles.set("9050", { id: 9050, isPerformer: true, about: "" });
+  assert.deepEqual(await writes(9050, "can we meet this weekend?"), { mode: "assistant", sender: "creator", drafts: 0 });
+  assert.equal((await inboxQueries.listFans(A, { hideCreators: true })).some((f) => ["9040", "9050"].includes(f.fan_id)), false);
+  // he pays: a customer
+  await db.run("UPDATE fans SET total_spend = 20 WHERE account_id = ? AND fan_id = '9050'", [A]);
+  assert.deepEqual(await writes(9050, "can we meet this weekend?"), { mode: "assistant", sender: null, drafts: 1 });
+  // switched on for this chat
+  await db.run("UPDATE fans SET ai_on = true WHERE account_id = ? AND fan_id = '9040'", [A]);
+  assert.equal((await writes(9040, PROMO)).drafts, 1);
+  // switched off again: the check takes the draft back, but never one a person approved
+  await db.run("UPDATE fans SET ai_on = false, mode = 'human' WHERE account_id = ? AND fan_id = '9040'", [A]);
+  assert.equal((await store.waitingChats(Date.now() + 1000, 0, 3_600_000)).some((c) => c.fan_id === "9040"), false);
+  await db.run("INSERT INTO outbox (id, account_id, fan_id, text, source, status, approved_by, created_at, updated_at) VALUES ('okpromo', ?, '9040', 'approved', 'assistant', 'queued', ?, 1, 1)", [A, user.id]);
+  await runSenderChecks();
+  assert.deepEqual((await db.all<{ status: string }>("SELECT status FROM outbox WHERE account_id = ? AND fan_id = '9040' ORDER BY status", [A])).map((o) => o.status), ["queued", "rejected"]);
+  await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id IN ('9040', '9050')", [A]);
 });
 
 test("a fan asks for a set she sells: it is attached, locked at its price; one he already paid for waits for a person", async () => {

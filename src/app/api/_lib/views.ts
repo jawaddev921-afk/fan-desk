@@ -81,7 +81,7 @@ async function fanFilter(ctx: Ctx): Promise<FanFilter> {
   const num = (k: string) => (q.get(k) !== null && q.get(k) !== "" && Number.isFinite(Number(q.get(k))) && Number(q.get(k)) >= 0 ? Number(q.get(k)) : undefined);
   const restricted = (await ownChatsOnly(ctx.user.id)) !== null;
   const assigned = restricted ? "me" : (["unassigned", "me", "any"] as const).find((k) => k === q.get("assigned"));
-  return { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", assigned, assignedTo: assigned === "me" ? ctx.user.id : num("assignedTo") };
+  return { q: q.get("q"), tier: q.get("tier"), min: num("min"), max: num("max"), within: num("within"), hideAi: q.get("hideAi") === "1", hideCreators: q.get("hideCreators") === "1", assigned, assignedTo: assigned === "me" ? ctx.user.id : num("assignedTo") };
 }
 
 export const fansHandler: Handler = async (ctx): Promise<FanRow[]> => {

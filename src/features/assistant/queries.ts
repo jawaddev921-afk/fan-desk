@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { db } from "../../lib/db.ts";
-import { CREATOR_CHAT, startedOverAt } from "../inbox/queries.ts";
+import { NOT_A_FAN, startedOverAt } from "../inbox/queries.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -141,6 +141,14 @@ export async function cancelAssistantWork(accountId: string, fanId: string): Pro
     [Date.now(), accountId, fanId],
   );
 }
+
+/** Takes back what Jazz drafted to another creator or a promotion, unless a person approved it or switched her on for that chat. */
+export const dropDraftsToCreators = () =>
+  db.run(
+    `UPDATE outbox o SET status = 'rejected', error = 'not a fan: another creator or a promotion', updated_at = ? FROM fans f
+     WHERE o.source = 'assistant' AND o.approved_by IS NULL AND o.status IN ('draft', 'queued') AND f.account_id = o.account_id AND f.fan_id = o.fan_id AND NOT f.ai_on AND ${NOT_A_FAN}`,
+    [Date.now()],
+  );
 
 /** The fan wrote: a bump that still waits (for its moment or for a person) makes no sense any more. */
 export async function dropBumps(accountId: string, fanId: string): Promise<void> {
@@ -288,7 +296,7 @@ export type WaitingChat = { account_id: string; fan_id: string; owner_id: number
 
 /**
  * Chats whose newest message is the fan's and unanswered for at least `minWaitMs` (but not older than `maxAgeMs`), where a person has to answer:
- * the fan is with a person, a draft waits for approval, or the account's AI is off.
+ * the fan is with a person, a draft waits for approval, or the account's AI is off. A promotion from another creator needs no answer.
  */
 export const waitingChats = (now: number, minWaitMs: number, maxAgeMs: number) =>
   db.all<WaitingChat>(
@@ -297,6 +305,7 @@ export const waitingChats = (now: number, minWaitMs: number, maxAgeMs: number) =
      WHERE f.last_message_at IS NOT NULL AND f.last_message_at <= ? AND f.last_message_at > ?
        AND COALESCE((SELECT m.direction FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), 'out') = 'in'
        AND (f.mode = 'human' OR (a.ai_enabled = 0 AND NOT f.ai_on) OR EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status = 'draft'))
+       AND (f.ai_on OR NOT ${NOT_A_FAN})
      ORDER BY f.last_message_at LIMIT 500`,
     [now - minWaitMs, now - maxAgeMs],
   );
@@ -326,7 +335,7 @@ export const fansToBump = (accountId: string, b: BumpText, r: BumpRules, now: nu
   return db.all<{ fan_id: string; text: string }>(
     `SELECT f.fan_id, ${text} AS text FROM fans f
      LEFT JOIN LATERAL (SELECT m.direction, m.created_at FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id AND m.source <> 'system' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) last ON true
-     WHERE f.account_id = ? AND (f.expires_at IS NULL OR f.expires_at > ?) AND NOT ${CREATOR_CHAT}
+     WHERE f.account_id = ? AND (f.expires_at IS NULL OR f.expires_at > ?) AND NOT ${NOT_A_FAN}
        AND (f.subscribed_at IS NULL OR (f.subscribed_at <= ? AND f.subscribed_at >= ?))
        AND NOT EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[]))
        AND (cardinality(?::int[]) = 0 OR EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[])))
