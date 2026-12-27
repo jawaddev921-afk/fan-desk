@@ -69,7 +69,7 @@ export async function pendingByFan(accountId: string): Promise<Map<string, numbe
 export async function scheduleReply(accountId: string, fanId: string, delayMs: number): Promise<void> {
   await db.run(
     `INSERT INTO reply_jobs (account_id, fan_id, run_at) VALUES (?, ?, ?)
-     ON CONFLICT (account_id, fan_id) DO UPDATE SET run_at = excluded.run_at`,
+     ON CONFLICT (account_id, fan_id) DO UPDATE SET run_at = excluded.run_at, old_chat = false`,
     [accountId, fanId, Date.now() + delayMs],
   );
 }
@@ -217,18 +217,48 @@ export async function recentAssistantReplies(accountId: string, fanId: string, s
 
 /** Claims up to 4 due reply jobs in one statement (SKIP LOCKED: two workers never take the same one). */
 export const dueReplyJobs = () =>
-  db.all<{ account_id: string; fan_id: string }>(
+  db.all<{ account_id: string; fan_id: string; old_chat: boolean }>(
     `WITH due AS (SELECT account_id, fan_id FROM reply_jobs WHERE run_at <= ? ORDER BY run_at LIMIT 4 FOR UPDATE SKIP LOCKED)
      DELETE FROM reply_jobs j USING due WHERE j.account_id = due.account_id AND j.fan_id = due.fan_id
-     RETURNING j.account_id, j.fan_id`,
+     RETURNING j.account_id, j.fan_id, j.old_chat`,
     [Date.now()],
   );
+
+// ---- waiting chats: his message is the last one and Jazz never answered it, because he wrote before she was on
+/** With Jazz, a fan (not a creator or promotion), subscription not over, no draft or reply on its way, not picked before for this message. */
+const WAITING = `FROM fans f JOIN LATERAL (SELECT m.direction, m.created_at FROM messages m WHERE m.account_id = f.account_id AND m.fan_id = f.fan_id AND m.source <> 'system' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) last ON true
+  WHERE f.account_id = ? AND f.has_chat AND f.last_message_at IS NOT NULL AND f.mode = 'assistant' AND last.direction = 'in' AND (f.expires_at IS NULL OR f.expires_at > ?) AND COALESCE(f.catch_up_at, 0) < last.created_at AND NOT ${NOT_A_FAN}
+    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.account_id = f.account_id AND o.fan_id = f.fan_id AND o.status IN ('draft', 'queued', 'sending'))
+    AND NOT EXISTS (SELECT 1 FROM reply_jobs j WHERE j.account_id = f.account_id AND j.fan_id = f.fan_id)`;
+/** How many wait, by the age of his message, and how many of the last batch Jazz still has to write. */
+export async function waitingCounts(accountId: string, now = Date.now()) {
+  const [n, left] = await Promise.all([
+    db.one<{ d7: number; d30: number; d90: number; all: number; paid: number }>(
+      `SELECT COUNT(*) FILTER (WHERE last.created_at > ?) AS d7, COUNT(*) FILTER (WHERE last.created_at > ?) AS d30, COUNT(*) FILTER (WHERE last.created_at > ?) AS d90, COUNT(*) AS "all", COUNT(*) FILTER (WHERE f.total_spend > 0) AS paid ${WAITING}`,
+      [now - 7 * DAY, now - 30 * DAY, now - 90 * DAY, accountId, now],
+    ),
+    db.one<{ n: number }>("SELECT COUNT(*) AS n FROM reply_jobs WHERE account_id = ? AND old_chat", [accountId]),
+  ]);
+  return { ...n!, left: left!.n };
+}
+/** Picks the next `count` of them, whoever spent most first, one every `gapMs`: the model and OnlyFans are asked slowly. */
+export async function startWaiting(accountId: string, since: number, count: number, gapMs: number, now = Date.now()): Promise<number> {
+  const picked = await db.all<{ fan_id: string }>(
+    `WITH next AS (SELECT f.fan_id, row_number() OVER (ORDER BY f.total_spend DESC NULLS LAST, last.created_at DESC) - 1 AS nr ${WAITING} AND last.created_at > ? ORDER BY nr LIMIT ?),
+          marked AS (UPDATE fans SET catch_up_at = ? FROM next WHERE fans.account_id = ? AND fans.fan_id = next.fan_id)
+     INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) SELECT ?::text, fan_id, ?::bigint + nr * ?::bigint, true FROM next ON CONFLICT (account_id, fan_id) DO NOTHING RETURNING fan_id`,
+    [accountId, now, since, count, now, accountId, accountId, now, gapMs],
+  );
+  return picked.length;
+}
+/** Jazz could not write this one: the next batch may take him again. */
+export const releaseWaiting = (accountId: string, fanId: string) => db.run("UPDATE fans SET catch_up_at = NULL WHERE account_id = ? AND fan_id = ?", [accountId, fanId]);
 
 /** Jazz starts (a time) or stops (null) writing in this chat. */
 export const setWriting = (accountId: string, fanId: string, at: number | null) => db.run("UPDATE fans SET jazz_started_at = ? WHERE account_id = ? AND fan_id = ?", [at, accountId, fanId]);
 /** A reply is waiting to be written, or being written since `since` at the earliest (older = the worker died on it). */
 export const replyComing = async (accountId: string, fanId: string, since: number) =>
-  !!(await db.one("SELECT 1 AS x FROM reply_jobs WHERE account_id = ? AND fan_id = ? UNION ALL SELECT 1 FROM fans WHERE account_id = ? AND fan_id = ? AND jazz_started_at > ? LIMIT 1", [accountId, fanId, accountId, fanId, since]));
+  !!(await db.one("SELECT 1 AS x FROM reply_jobs WHERE account_id = ? AND fan_id = ? AND NOT old_chat UNION ALL SELECT 1 FROM fans WHERE account_id = ? AND fan_id = ? AND jazz_started_at > ? LIMIT 1", [accountId, fanId, accountId, fanId, since]));
 
 /** Claims up to 10 sends that are due: they become 'sending' in the same statement, so two overlapping workers never send the same one. */
 export const claimQueued = () =>

@@ -294,6 +294,52 @@ test("another creator or a promotion: no draft, no hand-off, no late-chat alert;
   await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id IN ('9040', '9050')", [A]);
 });
 
+test("waiting chats: a batch gets drafts, the biggest spender first, never sent even on auto; the next batch takes others", async () => {
+  await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [A]);
+  const ago = (d: number) => Date.now() - d * 86_400_000;
+  const old = async (fan: string, spend: number, days: number, text: string) => {
+    await db.run("INSERT INTO fans (account_id, fan_id, username, name, has_chat, total_spend, last_message_at) VALUES (?, ?, ?, 'Old', true, ?, ?)", [A, fan, `u${fan}`, spend, ago(days)]);
+    await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at) VALUES (?, ?, 'in', 'fan', ?, ?)", [A, fan, text, ago(days)]);
+  };
+  await old("90801", 0, 3, "hey you");
+  await old("90802", 245, 27, "any new content?");
+  await old("90803", 0, 40, "hello");
+  await old("90804", 0, 2, "im 16 and i like you");
+  await old("90805", 0, 5, "S4S? friendlist?");
+  await runSenderChecks();
+  await db.run("UPDATE accounts SET send_mode = 'auto', ai_enabled = 1 WHERE account_id = ?", [A]);
+  const only = "('90801','90802','90803','90804','90805')";
+  const before = await store.waitingCounts(A);
+  assert.ok(before.all >= 4 && before.d30 < before.all);
+  await db.run(`UPDATE fans SET catch_up_at = ? WHERE account_id = ? AND fan_id NOT IN ${only}`, [Date.now(), A]); // the other tests' fans
+  assert.deepEqual(await store.waitingCounts(A), { d7: 2, d30: 3, d90: 4, all: 4, paid: 1, left: 0 });
+
+  assert.equal(await store.startWaiting(A, 0, 1, 20_000), 1);
+  assert.deepEqual((await db.all<{ fan_id: string }>("SELECT fan_id FROM reply_jobs WHERE account_id = ?", [A])).map((j) => j.fan_id), ["90802"]);
+  assert.equal(await jazzIsWriting((await accounts.getAccount(A))!, (await getFan(A, "90802"))!), false); // an hour in the queue is not "writing"
+  assert.equal(await store.startWaiting(A, ago(30), 50, 0), 2); // not him again, not the one of 40 days, not the promotion
+  const sent = sends.length;
+  reply = "hey stranger, I missed you";
+  await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+  await runWorkerTick();
+  reply = "";
+  const drafts = await db.all<{ fan_id: string; status: string; decision: string; error: string }>(`SELECT fan_id, status, decision, error FROM outbox WHERE account_id = ? AND fan_id IN ${only} ORDER BY fan_id`, [A]);
+  assert.deepEqual(drafts.map((d) => [d.fan_id, d.status, d.decision]), [["90801", "draft", "draft"], ["90802", "draft", "draft"]]);
+  assert.match(JSON.stringify(drafts), /he wrote 27 days ago/);
+  assert.equal(sends.length, sent);
+  assert.equal((await getFan(A, "90804"))!.mode, "human"); // a minor: a person, no draft
+
+  // no credits: nobody is handed over, and he can be picked again
+  await store.startWaiting(A, 0, 50, 0);
+  await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+  await runWorkerTick();
+  assert.equal((await getFan(A, "90803"))!.mode, "assistant");
+  assert.equal((await store.waitingCounts(A)).all, 1);
+  await db.run("UPDATE accounts SET send_mode = 'draft' WHERE account_id = ?", [A]);
+  await db.run(`DELETE FROM outbox WHERE account_id = ? AND fan_id IN ${only}`, [A]);
+  await db.run(`UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ${only}`, [A]);
+});
+
 test("a fan asks for a set she sells: it is attached, locked at its price; one he already paid for waits for a person", async () => {
   await creator.createItem(A, "product", true, { name: "Stories set", price: 9.99, description: "", tags: [], progression: 1, bundle: false, media: [{ id: "501", type: "photo" }, { id: "502", type: "video" }] });
   let n = 9300;

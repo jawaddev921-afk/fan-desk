@@ -41,9 +41,18 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
   if (!view || !account) return <Loading />;
 
   const patch = (p: Partial<CreatorView>) => setView({ ...view, ...p });
-  const flag = (body: { enabled?: boolean; bump?: boolean; handleChats?: boolean; sendMode?: string; bumpMode?: string }) => run(async () => {
+  const flag = (body: { enabled?: boolean; bump?: boolean; handleChats?: boolean; sendMode?: string; bumpMode?: string }, then?: () => Promise<void>) => run(async () => {
     setMe((await call<{ me: MeView }>("PUT", `${base}/flags`, body)).me);
     await reload();
+    await then?.();
+  });
+  /** Switching replies on also asks about the fans who wrote before that: Jazz answers only new messages by herself. */
+  const handleChats = (on: boolean) => flag({ handleChats: on }, async () => {
+    if (!on) return;
+    const url = `/api/accounts/${enc(accountId)}/waiting-chats`;
+    const w = await call<{ d30: number; left: number }>("GET", url).catch(() => null);
+    if (!w?.d30 || w.left) return;
+    if (await confirm(`${w.d30} fans wrote in the last 30 days and got no answer. Shall ${AI_NAME} write ${w.d30 > 10 ? "drafts for the first 10" : "them drafts"}? Nothing is sent until you approve it. You can also do this later on the ${AI_NAME} tab.`, "Write drafts")) await call("POST", url, { days: 30, count: 10 });
   });
   /** Draft or auto-send, for replies or for bumps. Auto-send reaches real fans with nobody reading it first, so it is asked once. */
   const mode = async (key: "sendMode" | "bumpMode", to: string) => {
@@ -80,7 +89,7 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
         {account.autoPaused && (account.sendMode === "auto" || account.bumpMode === "auto") && <div className="note" role="alert"><b>Auto-send is paused.</b> {account.autoPaused.reason} <Link href="/assistant">Resume it in the {AI_NAME} tab</Link></div>}
         <div className={off ? "ai-subs off" : "ai-subs"}>
           <div className="card sub">
-            <div className="ai-top"><SparkIcon /><div className="grow"><b>Handle chats with AI</b><p className="muted">{account.sendMode === "auto" ? "Reply" : "Write a draft reply"} to every fan message, in the creator&apos;s tone, and suggest products to sell.</p></div><Toggle label="Handle chats with AI" checked={account.aiEnabled} disabled={off} onChange={(handleChats) => void flag({ handleChats })} /></div>
+            <div className="ai-top"><SparkIcon /><div className="grow"><b>Handle chats with AI</b><p className="muted">{account.sendMode === "auto" ? "Reply" : "Write a draft reply"} to every fan message, in the creator&apos;s tone, and suggest products to sell.</p></div><Toggle label="Handle chats with AI" checked={account.aiEnabled} disabled={off} onChange={(on) => void handleChats(on)} /></div>
             <Select ariaLabel="How replies go out" value={account.sendMode} disabled={off} onChange={(v) => void mode("sendMode", v)} options={[{ value: "draft", label: "Draft: a person approves each reply" }, { value: "auto", label: "Auto-send: replies go out by themselves" }]} />
             <button type="button" className="link-btn" onClick={() => setDrawer("chats")}><UserIcon /> Choose who {AI_NAME} messages</button>
           </div>

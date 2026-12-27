@@ -354,10 +354,10 @@ const replyMode = (account: Account, fan: Fan | undefined) => fan?.ai_mode ?? ac
 /** For the open chat: Jazz is on it and a reply is on its way to being written. */
 export const jazzIsWriting = async (account: Account, fan: Fan) => answers(account, fan) && (await store.replyComing(account.account_id, fan.fan_id, Date.now() - JOB_LIMIT_MS));
 
-async function writeReply(accountId: string, fanId: string): Promise<void> {
+async function writeReply(accountId: string, fanId: string, old = false): Promise<void> {
   await store.setWriting(accountId, fanId, Date.now());
   try {
-    await processReplyJob(accountId, fanId);
+    await processReplyJob(accountId, fanId, old);
   } finally {
     await store.setWriting(accountId, fanId, null);
   }
@@ -399,7 +399,7 @@ const factsFor = async (accountId: string, fanId: string) => {
   return factsBlock(facts.filter((f) => (f.created_at ?? 0) > since));
 };
 
-async function processReplyJob(accountId: string, fanId: string): Promise<void> {
+async function processReplyJob(accountId: string, fanId: string, old = false): Promise<void> {
   await startOver(accountId, fanId);
   if (await madeUp(accountId, fanId)) return;
   const account = await getAccount(accountId);
@@ -410,6 +410,7 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   if (!fan.ai_on && (await isNotAFan(accountId, fanId))) return; // another creator or a promotion, not a fan: no draft and no hand-off, unless Jazz was switched on for this chat
   const excluded = await targetingVerdict(account.user_id, accountId, fanId); // the "Choose who messages" rules
   if (excluded) {
+    if (old) return;
     await setFanMode(accountId, fanId, "human", `Targeting: ${excluded}`);
     return;
   }
@@ -419,11 +420,12 @@ async function processReplyJob(accountId: string, fanId: string): Promise<void> 
   const last = history.at(-1);
   const paid = last?.source === "system" && PAID.test(last.text) && (await jazzAfterPayment(accountId)); // he paid, wrote nothing, and Jazz keeps the chat
   if (!last || (last.source !== "fan" && !paid)) return; // someone already answered
-  if (Date.now() - last.created_at > STALE_MS) return;
+  if (!old && Date.now() - last.created_at > STALE_MS) return;
 
   const settings = parseSettings(account.settings);
   const client = await aiClientFor(account.user_id);
   const profile = await writerContext(accountId, last.text, client?.small ? SMALL_PROFILE : undefined);
+  if (old) return paid ? undefined : answerOldChat(account, fan, { settings, profile, client, history });
   if (paid) return thankFan(account, fan, { settings, profile, client, history });
   const banned = restrictedTopic(last.text);
   if (banned) {
@@ -502,6 +504,27 @@ async function thankFan(account: Account, fan: Fan, w: Writer): Promise<void> {
   if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) return; // a person took the chat meanwhile
   if (decision.needs_human || !decision.reply.trim()) return setFanMode(accountId, fanId, "human", "A payment to thank for");
   await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: w.profile.maxWords }), w.settings, w.profile.prices);
+}
+
+const REOPEN_DAYS = 7; // older than this, his message is not answered any more: she starts the chat again
+/** One of the "Waiting chats": always a draft for a person, also on auto-send. No script, no set and no price. */
+async function answerOldChat(account: Account, fan: Fan, w: Writer): Promise<void> {
+  const { account_id: accountId, fan_id: fanId } = fan;
+  const last = w.history.at(-1)!;
+  const banned = restrictedTopic(last.text);
+  if (banned) return banned.warning ? undefined : setFanMode(accountId, fanId, "human", violation(banned.topic)); // the grave ones go to a person however old they are
+  const days = Math.floor((Date.now() - last.created_at) / DAY_MS);
+  const recent = days < REOPEN_DAYS;
+  if (recent && (asksForFacts(last.text) || (!w.profile.botAnswer && isBotQuestion(last.text)))) return setFanMode(accountId, fanId, "human", asksForFacts(last.text) ? FACT_REASON : BOT_REASON);
+  const nudge = recent
+    ? "\n\nHe wrote this a while ago and nobody answered. Answer what he said, warmly and short, as if she just saw it. Name no price and offer no set."
+    : `\n\nHis last message is ${days} days old and nobody answered it. Do NOT answer it as if he just wrote it. She starts the chat again: one or two short, light sentences, like "hey stranger, I've been thinking about you", and one easy question. Name no price, offer nothing, and do not say how long it has been. Set needs_human = false.`;
+  const { decision, usage } = await decideReply(w.settings, fan, w.client?.small ? w.history.slice(-8) : w.history, w.profile.text + (await factsFor(accountId, fanId)) + nudge, "", null, w.client);
+  await store.recordUsage(accountId, usage.model, usage.input, usage.output);
+  if (!answers(await getAccount(accountId), await getFan(accountId, fanId)) || !(await creatorEnabled(accountId))) return; // a person took the chat meanwhile
+  if (decision.needs_human) return recent ? setFanMode(accountId, fanId, "human", handoffLabel(decision.handoff_reason)) : undefined;
+  if (decision.intent === "spam" || !decision.reply.trim()) return;
+  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: w.profile.maxWords }), w.settings, w.profile.prices, `Old chat: he wrote ${days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`}. Read it before you send it.`);
 }
 
 /** A set goes out locked with this reply: the text must fit it. */
@@ -753,6 +776,12 @@ async function replyFailed(accountId: string, fanId: string, err: unknown): Prom
   await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
+/** An old chat that could not be written is no emergency: nobody gets it, and the next batch may take it again. */
+async function oldChatFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
+  console.error(`[worker] old chat ${accountId}/${fanId}:`, err);
+  await store.releaseWaiting(accountId, fanId);
+}
+
 /** Shadow mode numbers for the last 30 days. */
 export async function shadowReport(accountId: string) {
   return store.shadowCounts(accountId, Date.now() - 30 * DAY_MS);
@@ -970,7 +999,7 @@ export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
   await step("replies", async () => {
     await Promise.all(
       (await within(limitMs, store.dueReplyJobs())).map((j) =>
-        within(limitMs, writeReply(j.account_id, j.fan_id)).catch((err) => within(limitMs, replyFailed(j.account_id, j.fan_id, err)).catch((e) => console.error("[worker] reply failed:", e))),
+        within(limitMs, writeReply(j.account_id, j.fan_id, j.old_chat)).catch((err) => within(limitMs, j.old_chat ? oldChatFailed(j.account_id, j.fan_id, err) : replyFailed(j.account_id, j.fan_id, err)).catch((e) => console.error("[worker] reply failed:", e))),
       ),
     );
   });
