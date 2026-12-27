@@ -20,8 +20,8 @@ export type FanDetail = { fan: FanView; /** 7 days without a message: the chat i
 
 // Read models: screens that mix data from several features. Features own their writes; this layer only reads.
 
-async function publicAccount(a: Account): Promise<AccountView> {
-  const [pending, counts] = await Promise.all([pendingCount(a.account_id), fanCounts(a.account_id)]);
+async function publicAccount(a: Account, holderId: number | null): Promise<AccountView> {
+  const [pending, counts] = await Promise.all([pendingCount(a.account_id, holderId), fanCounts(a.account_id)]);
   return {
     accountId: a.account_id,
     username: a.username,
@@ -42,7 +42,7 @@ async function publicAccount(a: Account): Promise<AccountView> {
 }
 
 export async function meView(user: SessionUser): Promise<MeView> {
-  const [conn, aiKey, member] = await Promise.all([getConnection(user.id), aiKeyInfo(user.id), membershipOf(user.id)]);
+  const [conn, aiKey, member, holderId] = await Promise.all([getConnection(user.id), aiKeyInfo(user.id), membershipOf(user.id), ownChatsOnly(user.id)]);
   const chatter = member?.status === "active" ? member : null;
   const permissions = chatter ? parsePermissions(chatter.permissions) : [...TEAM_PERMISSIONS];
   const accounts = chatter ? await accessibleAccounts(user.id) : await accountsOfUser(user.id);
@@ -69,7 +69,7 @@ export async function meView(user: SessionUser): Promise<MeView> {
           },
         }
       : null,
-    accounts: await Promise.all(accounts.map(publicAccount)),
+    accounts: await Promise.all(accounts.map((a) => publicAccount(a, holderId))),
   };
 }
 

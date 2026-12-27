@@ -52,9 +52,10 @@ export const getOutboxItem = (id: string) => db.one<OutboxItem>("SELECT * FROM o
 export const outboxOfFan = (accountId: string, fanId: string) =>
   db.all<OutboxItem>("SELECT * FROM outbox WHERE account_id = ? AND fan_id = ? ORDER BY created_at DESC LIMIT 50", [accountId, fanId]);
 
-/** Drafts and failed sends waiting for a person. */
-export async function pendingCount(accountId: string): Promise<number> {
-  const row = await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE account_id = ? AND status IN ('draft','unknown','failed')", [accountId]);
+/** Drafts and failed sends waiting for a person; with `holderId` only those in the chats this chatter holds. */
+export async function pendingCount(accountId: string, holderId: number | null = null): Promise<number> {
+  const mine = holderId === null ? "" : " AND EXISTS (SELECT 1 FROM fans f WHERE f.account_id = o.account_id AND f.fan_id = o.fan_id AND f.assigned_user_id = ?)";
+  const row = await db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM outbox o WHERE o.account_id = ? AND o.status IN ('draft','unknown','failed')${mine}`, holderId === null ? [accountId] : [accountId, holderId]);
   return row!.n;
 }
 

@@ -326,6 +326,10 @@ test("waiting chats: a batch gets drafts, the biggest spender first, never sent 
   const drafts = await db.all<{ fan_id: string; status: string; decision: string; error: string }>(`SELECT fan_id, status, decision, error FROM outbox WHERE account_id = ? AND fan_id IN ${only} ORDER BY fan_id`, [A]);
   assert.deepEqual(drafts.map((d) => [d.fan_id, d.status, d.decision]), [["90801", "draft", "draft"], ["90802", "draft", "draft"]]);
   assert.match(JSON.stringify(drafts), /he wrote 27 days ago/);
+  const holder = (await db.one<{ user_id: number }>("SELECT user_id FROM accounts WHERE account_id = ?", [A]))!.user_id;
+  await db.run("UPDATE fans SET assigned_user_id = ? WHERE account_id = ? AND fan_id = '90801'", [holder, A]);
+  assert.equal(await store.pendingCount(A, holder), 1); // a chatter's "To review" counts the chats they hold, not the whole account
+  assert.ok((await store.pendingCount(A)) >= 2);
   assert.equal(sends.length, sent);
   assert.equal((await getFan(A, "90804"))!.mode, "human"); // a minor: a person, no draft
 

@@ -1,5 +1,6 @@
 "use client";
 import { useSession } from "@/features/accounts/components/session.tsx";
+import { can } from "@/features/accounts/types.ts";
 import { useSync } from "@/features/inbox/components/useSync.tsx";
 import { enc } from "@/lib/client/api.ts";
 
@@ -17,9 +18,9 @@ function Bar({ label, done, total }: { label: string; done: number; total: numbe
 
 /** The background import of the open account in one small card: one state (importing, paused or stopped), how far the chats and the fans are, and the one button that fits. Gone when everything is read. */
 export function ImportStatus() {
-  const { account, call, refreshMe } = useSession();
+  const { me, account, call, refreshMe } = useSession();
   const { sync, busy } = useSync();
-  if (!account) return null;
+  if (!account || !can(me, "team.add_remove_creators")) return null; // a chatter can do nothing about the import
   const { importGuard: g, counts, roster } = account;
   const paused = !!g.pausedUntil;
   const chats = account.sync.status === "running" || counts.read < counts.total;
