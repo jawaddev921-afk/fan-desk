@@ -764,23 +764,59 @@ const namedIn = <T extends { name: string; price: number; media: { id: string }[
 };
 const HANDS_OVER = /\bhere(?:'?s| is| are| it is| you go)\b|\b(?:sending|sent) (?:you|u|it|over)\b/i;
 /** The set her text says she hands over now ("here's my Stories set for $9.99"): it must really go with it. */
-export const promisedProduct = <T extends { name: string; price: number; media: { id: string }[] }>(products: T[], herText: string): T | null => {
+const promisedProduct = <T extends { name: string; price: number; media: { id: string }[] }>(products: T[], herText: string): T | null => {
   const text = herText.replace(/[\u2018\u2019]/g, "'");
   return HANDS_OVER.test(text) ? namedIn(products, text) : null;
 };
 /** Whether something of this set already went out locked in this chat. */
-export const wasSent = (p: { media: { id: string }[] }, chat: Said[]): boolean => {
+const wasSent = (p: { media: { id: string }[] }, chat: Said[]): boolean => {
   const sent = new Set(chat.flatMap((m) => (m.direction === "out" && m.price ? m.media.map((x) => x.id) : [])));
   return p.media.some((m) => sent.has(m.id));
 };
 /** Whether she sent something in this chat, or said she would: only then can "where is it?" mean that it did not arrive. */
-export const sentOrPromised = (chat: Said[]): boolean =>
-  chat.some((m) => m.direction === "out" && (!!m.price || m.media.length > 0 || HANDS_OVER.test(m.text.replace(/[\u2018\u2019]/g, "'")) || /\b(send|sending|sent)\b/i.test(m.text)));
+const sentOrPromised = (chat: Said[]): boolean =>
+  chat.some((m) => m.direction === "out" && (!!m.price || m.media.length > 0 || HANDS_OVER.test(m.text.replace(/[\u2018\u2019]/g, "'")) || /\b(send|sending|sent)\b(?! me\b)/i.test(m.text)));
 /** "where is it?" after she said "here's my ..." with nothing attached: that set is owed to him. Null when she promised nothing, or it did go out. `chat` ends before his last message. */
-export function owedProduct<T extends { name: string; price: number; media: { id: string }[] }>(products: T[], chat: Said[]): T | null {
+function owedProduct<T extends { name: string; price: number; media: { id: string }[] }>(products: T[], chat: Said[]): T | null {
   const herLast = chat.findLast((m) => m.direction === "out");
   const p = herLast && !herLast.price && !herLast.media.length ? promisedProduct(products, herLast.text) : null;
   return p && !wasSent(p, chat) ? p : null;
+}
+/** "where is it?": the set she promised and never attached (`owed`), a person (it was sent or promised and something is wrong), or null: the writer answers, because nothing was sent, or it waits above unpaid and he only has to unlock it. */
+export function whereIsIt<T extends { name: string; price: number; media: { id: string }[] }>(products: T[], text: string, chat: (Said & { opened?: boolean })[]): { owed: T } | "person" | null {
+  const owed = owedProduct(products, chat);
+  if (owed) return { owed };
+  if (!sentOrPromised(chat)) return null;
+  const lastSent = chat.findLast((m) => m.direction === "out" && (!!m.price || m.media.length > 0));
+  const broken = /\b(open|unlock|view|text|paid|pay|bought|charged)\b/i.test(text);
+  return lastSent?.price && !lastSent.opened && !broken ? null : "person";
+}
+/** What really happened with her sets in this chat, for the writer. The number of a set is its place in `sets` plus 1: the writer names it in `send_set`. */
+export function chatState<T extends { name: string; price: number; progression: number; media: { id: string }[] }>(products: T[], chat: Said[], bought: Set<string>): { text: string; sets: T[] } {
+  const hers = chat.filter((m) => m.direction === "out");
+  const state = (p: T) =>
+    p.media.some((m) => bought.has(m.id)) ? "he PAID for it and has it"
+    : wasSent(p, chat) ? "SENT locked, not paid yet: it waits above in the chat, he only has to unlock it"
+    : hers.some((m) => promisedProduct(products, m.text) === p) ? "she said she sends it, but it is NOT sent yet"
+    : hers.some((m) => namedIn(products, m.text) === p) ? "offered by name, NOT sent yet"
+    : null;
+  const all = products.filter((p) => p.price > 0 && p.media.length).sort((a, b) => a.progression - b.progression || a.price - b.price).map((p) => ({ p, now: state(p) }));
+  const rows = [...all.filter((x) => x.now), ...all.filter((x) => !x.now).slice(0, 4)].slice(0, 10);
+  return { sets: rows.map((x) => x.p), text: rows.map((x, i) => `[${i + 1}] ${x.p.name}, $${x.p.price}: ${x.now ?? "not offered yet"}`).join("\n") };
+}
+/**
+ * The set that goes out with the writer's reply. Its text decides, its number (`picked`) helps when the text hands something over without a name ("here it is babe").
+ * `wrong` = why a person has to look first; both null = just talk.
+ */
+export function setToSend<T extends { name: string; price: number; media: { id: string }[] }>(products: T[], picked: T | null, reply: string, chat: Said[]): { set: T | null; wrong: string | null } {
+  const text = reply.replace(/[\u2018\u2019]/g, "'");
+  const named = promisedProduct(products, text);
+  const set = named ?? (picked && (HANDS_OVER.test(text) || (namedIn(products, text) === picked && !text.includes("?"))) ? picked : null);
+  if (!set) return { set: null, wrong: /\bhere (it is|you go)\b|\bsending it\b/i.test(text) && !chat.some((m) => m.direction === "out" && m.price) ? "says something goes with this, but no set was chosen. Attach it yourself." : null };
+  if (named && picked && named !== picked) return { set: null, wrong: `writes about "${named.name}" but chose "${picked.name}". Attach the right one.` };
+  const prices = text.match(/\$\s?\d+(?:\.\d+)?/g) ?? [];
+  if (wasSent(set, chat) || !prices.every((x) => Number(x.replace(/[$\s]/g, "")) === set.price)) return { set: null, wrong: `says she sends "${set.name}", but it already went out or the price is wrong. Check it before you send it.` };
+  return { set, wrong: null };
 }
 /**
  * The live product to attach: the one the fan asks for by name ("send me your stories set"), or says yes to. A yes to "want to see more?" without a name gets the set

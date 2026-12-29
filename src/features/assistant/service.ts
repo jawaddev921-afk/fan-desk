@@ -10,7 +10,7 @@ import { singleton } from "../../lib/singleton.ts";
 import { rateLimit } from "../auth/service.ts";
 import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
 import type { Item, ItemData } from "../creator/types.ts";
-import { askedProduct, fakesPpv, owedProduct, polishReply, promisedProduct, sentOrPromised, wasSent } from "../creator/schema.ts";
+import { askedProduct, chatState, fakesPpv, polishReply, setToSend, whereIsIt } from "../creator/schema.ts";
 import { handoffLabel, isServiceReason, notArrived, restrictedTopic, SERVICE_HOLD, SERVICE_NO, serviceReason, violation } from "./schema.ts";
 import { asksAboutHer, askedKind, asksForContent, asksForFacts, fitsAsk, fittingSet, setsToOffer, isBotQuestion, isCustomRequest, keywordHit, versionWaits } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
@@ -35,6 +35,7 @@ const AssistantDecision = z.object({
   summary: z.string().describe("One line for the team: who this fan is, what they want, what to offer next"),
   bio_field: z.string().catch("none").describe("If the fan asks something about HER that one of the About-her lines answers (age, pets, topics, dreams, turn-ons, any question about her), the key in [brackets] of that line; else the word none"),
   script: z.number().int().catch(0).describe("The number in [brackets] of the script whose 'starts when' clearly fits the fan's last message; else 0"),
+  send_set: z.number().int().catch(0).describe("The number in [brackets] of the set that goes out locked with this reply, from the list of her sets in this chat; 0 when you only talk or only offer"),
 });
 type AssistantDecision = z.infer<typeof AssistantDecision>;
 type Usage = { model: string; input: number; output: number };
@@ -60,7 +61,8 @@ What you do:
 - Whenever the fan asks anything about HER that one of the About-her lines answers (even in unusual words, like "unexpected facts about yourself" or "what makes you tick"), say that line's key (the word in [brackets]) in bio_field and answer from that line; if none fits, bio_field is "none".
 - When a fan asks about HER (age, where she is from, her job, pets, family, hobbies, looks), answer from the "About her" facts in the profile below: the first lines there answer exactly that. Say the fact in her voice in a few words, sometimes with a question back, or tease first ("guess 😏") and give it a message later; never answer with a different topic. Only if the fact is not listed, do not invent it: tease or ask him instead.
 - Notes in brackets after her earlier texts, like (a bump message) or (locked PPV $9 with 2 media), are for you only: NEVER write brackets or such notes in your reply, round or square.
-- You can only write text: you cannot send or attach a photo, a video or a locked message. Never write as if one is sent, attached or on its way, unless you are told below that a set goes out with this reply.
+- You can only write text: you cannot send or attach a photo, a video or a locked message. Never write as if one is sent, attached or on its way, unless you are told below that a set goes out with this reply, or you choose one yourself in send_set.
+- Read the whole conversation before you answer. A short message ("where is it?", "yes", "how much?", "and?") is about what was said just before it.
 - Keep messages short (1-3 sentences), like a text, not an email: fragments are fine, at most one question, no lists, no "let me know if...".
 - Never state as fact anything about her content, videos, takedowns, schedule or what she "just posted" unless it is written above. If a fan asks something you cannot know, tease, keep it vague, or ask them something back.
 - Do not end every reply with a question: ask him something back in about half of your replies at most, otherwise just react or tease. Never add a new fact about her to fill the space.
@@ -104,6 +106,7 @@ const HANDOFF = (why: string): AssistantDecision => ({
   summary: "AI declined or failed on this message; please review.",
   bio_field: "none",
   script: 0,
+  send_set: 0,
 });
 
 async function decideOllama(s: Settings, fan: Fan, history: Message[], profile: string): Promise<{ decision: AssistantDecision; usage: Usage }> {
@@ -295,6 +298,7 @@ export function checkLength(text: string): void {
 
 const FACT_REASON = "Fan asks for a promise or a fact only the creator can give";
 const ARRIVED_REASON = "Fan says something did not arrive or does not open";
+const owedLine = (p: { name: string; price: number }) => `here it is babe 😘 my ${p.name}, $${p.price}`;
 const BOT_REASON = "Fan is suspicious";
 
 // ---- preview: what the writer would answer to a made-up fan message (nothing is stored, sent or counted)
@@ -326,21 +330,25 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
     return { reply: warn ?? "", needsHuman: !warn, reason: warn ? "" : violation(banned.topic), intent: "casual", summary: `The fan brought up: ${banned.topic}.`, model: "rule" };
   }
   if (!followUp && asksForFacts(message)) return { reply: "", needsHuman: true, reason: FACT_REASON, intent: "casual", summary: "The fan asks for a promise or a fact only the creator can give.", model: "rule" };
-  if (!followUp && notArrived(message)) return { reply: "", needsHuman: true, reason: ARRIVED_REASON, intent: "casual", summary: "The fan did not get what was promised.", model: "rule" };
+  const missing = !followUp && notArrived(message) ? whereIsIt(profile.products, message, history.slice(0, -1)) : null;
+  if (missing && missing !== "person") return { reply: say(owedLine(missing.owed), SELLING_WORDS), needsHuman: false, reason: "", intent: "buying", summary: `${missing.owed.name} goes out locked with this.`, model: "rule" };
+  if (missing) return { reply: "", needsHuman: true, reason: ARRIVED_REASON, intent: "casual", summary: "The fan did not get what was promised.", model: "rule" };
   if (!followUp && !profile.botAnswer && isBotQuestion(message)) return { reply: "", needsHuman: true, reason: BOT_REASON, intent: "casual", summary: "The fan asks if this is a bot.", model: "rule" };
   if (!followUp && profile.service?.offered) return { reply: say(SERVICE_HOLD), needsHuman: true, reason: serviceReason(profile.service.name), intent: "buying", summary: "The fan asks for a service the team does.", model: "rule" };
   // the owner's own Venice key if they added one; else the free demo model (Try Jazz only: made-up messages, never real fan chats)
   const client = own ?? (demo ? veniceClient(demo.key, demo.model, { baseUrl: demo.url, jsonObject: true }) : null);
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, NO_KEY);
   const sets = followUp || instruction ? [] : setsToOffer(profile.products, message, history.slice(0, -1));
+  const state = followUp || instruction || profile.service ? { text: "", sets: [] } : chatState(profile.products, history.slice(0, -1), new Set());
   let decision: AssistantDecision;
   let usage: Usage;
   try {
-    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : notOffered(profile.service) || sellNudge(sets)), profile.fallback, profile.closest, client));
+    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : notOffered(profile.service) || stateBlock(state.text) + sellNudge(sets)), profile.fallback, profile.closest, client));
   } catch (err) {
     throw new HttpError(502, `The writer is not available: ${err instanceof Error ? err.message.slice(0, 160) : "unknown error"}`);
   }
-  return { reply: say(decision.reply, sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : undefined), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model, script: decision.script };
+  const goes = decision.needs_human || !state.sets.length ? null : setToSend(profile.products, state.sets[decision.send_set - 1] ?? null, decision.reply, history).set;
+  return { reply: say(decision.reply, goes || sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : undefined), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: goes ? `${goes.name} goes out locked with this. ${decision.summary}` : decision.summary, model: usage.model, script: decision.script };
 }
 
 // ---- worker: reply jobs and sending
@@ -448,11 +456,13 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
     await setFanMode(accountId, fanId, "human", FACT_REASON); // no model call: a person answers this
     return;
   }
-  const owed = notArrived(last.text) ? owedProduct(profile.products, history.slice(0, -1)) : null;
-  if (notArrived(last.text) && !owed && sentOrPromised(history.slice(0, -1))) { // she sent or promised nothing: it is about something else, and the writer answers from the chat
-    await setFanMode(accountId, fanId, "human", ARRIVED_REASON); // no model call: it can only guess that it was sent
+  const lost = notArrived(last.text); // "where is it?": read with the chat before it
+  const missing = lost ? whereIsIt(profile.products, last.text, history.slice(0, -1)) : null;
+  if (missing === "person") {
+    await setFanMode(accountId, fanId, "human", ARRIVED_REASON); // no model call: it can only guess what went wrong
     return;
   }
+  const owed = missing?.owed ?? null;
   if (!profile.botAnswer && isBotQuestion(last.text)) {
     await setFanMode(accountId, fanId, "human", BOT_REASON); // no model call: a person answers this
     return;
@@ -465,13 +475,14 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
   const known = await factsFor(accountId, fanId); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
   let set = owed ?? askedProduct(profile.products, last.text, history.slice(0, -1));
-  if (!late && await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
+  if (!late && (!lost || owed) && await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
   if (owed) { // she said "here's my ..." and nothing was attached: now it is, without asking the model
-    await draftOrQueue(account, fan, polishReply(`here it is babe 😘 my ${owed.name}, $${owed.price}`, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: SELLING_WORDS }), settings, profile.prices, late, owed);
+    await draftOrQueue(account, fan, polishReply(owedLine(owed), { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: SELLING_WORDS }), settings, profile.prices, late, owed);
     return;
   }
   const sets = set || profile.service ? [] : setsToOffer(notOfferedYet(await shelfOf(accountId, fanId)), last.text, history.slice(0, -1));
-  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service) || sellNudge(sets)) + lateNudge(last.created_at), profile.fallback, profile.closest, client);
+  const state = set || profile.service ? { text: "", sets: [] } : chatState(profile.products, history.slice(0, -1), await boughtMedia(accountId, fanId));
+  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service) || stateBlock(state.text) + sellNudge(sets)) + lateNudge(last.created_at), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
   await rescore(accountId, fanId);
@@ -485,23 +496,22 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
     await setFanMode(accountId, fanId, "human", reason);
     return;
   }
+  if (lost && !decision.reply.trim()) return void (await setFanMode(accountId, fanId, "human", ARRIVED_REASON)); // he misses something: never silence
   if (decision.intent === "spam" || !decision.reply.trim()) return;
 
   if ((await store.recentAssistantReplies(accountId, fanId, Date.now() - 60 * 60 * 1000)) >= settings.autoLimits.perFanPerHour) {
     await setFanMode(accountId, fanId, "human", "too many AI replies in the last hour");
     return;
   }
-  if (decision.script && !late && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
+  if (decision.script && !late && !lost && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
 
-  // "here's my Stories set" goes out with that set, never as an empty promise
-  const promised = set || profile.service ? null : promisedProduct(profile.products, decision.reply);
-  const says = decision.reply.match(/\$\s?\d+(?:\.\d+)?/g) ?? [];
-  const fits = promised && !wasSent(promised, history) && says.every((x) => Number(x.replace(/[$\s]/g, "")) === promised.price);
-  if (fits) set = promised;
+  // "here's my Stories set" goes out with that set, never as an empty promise; what the writer chose is checked against its text, the price and the chat
+  const chosen = set || profile.service ? null : setToSend(profile.products, state.sets[decision.send_set - 1] ?? null, decision.reply, history);
+  if (chosen?.set) set = chosen.set;
   const bought = set ? await boughtMedia(accountId, fanId) : null;
   const hold = set?.media.some((m) => bought!.has(m.id))
     ? `The fan already paid for something in "${set.name}". Check before you send it again.`
-    : promised && !fits ? `${AI_NAME} says she sends "${promised.name}", but it already went out or the price is wrong. Check it before you send it.`
+    : chosen?.wrong ? `${AI_NAME} ${chosen.wrong}`
     : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : late;
   await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set || sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
 }
@@ -549,6 +559,8 @@ async function answerOldChat(account: Account, fan: Fan, w: Writer): Promise<voi
 const lateNudge = (writtenAt: number) => (Date.now() - writtenAt > LATE_MS ? "\n\nHe wrote this many hours ago and nobody answered him. Begin with a few warm words that she is only answering now (never give or invent a reason), then answer what he asked, all of it when he wrote more than once, and end with something that makes him want to write back." : "");
 /** He asks for her content: the reply sells, it does not send him to her page. */
 const sellNudge = (sets: ItemData["product"][]) => (sets.length ? `\n\nThe fan asks for her content: this is the moment to sell. Offer exactly ONE of these sets by its name and its exact price, tease it in a few words and ask if he wants it. It comes as a pay-to-unlock message once he says yes, nothing is sent yet. Take the first one unless he clearly wants something more explicit:\n${sets.map((p) => `- ${p.name}: $${p.price}${p.description ? `. ${p.description.slice(0, 120)}` : ""}`).join("\n")}\nNever send him to her page, profile or feed, and say nothing about what is there or on another page of hers.` : "");
+/** What is true about her sets in this chat, and how the writer sends one. The code checks its choice (`setToSend`). */
+const stateBlock = (state: string) => (state ? `\n\nHer sets in this chat, checked by the system (trust this over what the texts say):\n${state}\nHow to act on it:\n- He asked for a set or said yes to one that is NOT sent yet: put its number in send_set and hand it over by its name and exact price ("here's my ... for you, $..."). It goes out locked with your reply.\n- You only offer a set or only talk: send_set is 0, and do not write as if something is sent.\n- He asks where it is: SENT and not paid means it waits just above and he only has to unlock it, say that; NOT sent yet means send it now.\n- He paid for it and it did not come or does not open: needs_human = true, handoff_reason "Refund or complaint".` : "");
 const SELLING_WORDS = 35; // room for the name and the price
 /** A set goes out locked with this reply: the text must fit it. */
 const attachNudge = (p: ItemData["product"]) => {

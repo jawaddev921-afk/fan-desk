@@ -15,6 +15,7 @@ let busy = false;
 let reply = ""; // what the model writes; empty = no credits
 let keepPrompt = false;
 let prompt = ""; // what the model was told, while keepPrompt is on
+let sendSet = 0; // the set the model chose
 let handsOff = false; // the model gives up
 let hangUp = () => {};
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
@@ -22,7 +23,7 @@ const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   if (url.pathname.endsWith("/chat/completions") && silent) return (hangUp = () => req.socket.destroy()), true; // the model never answers
   if (url.pathname.endsWith("/chat/completions") && busy) return json(429, {}), true;
   if (url.pathname.endsWith("/chat/completions") && keepPrompt) return req.setEncoding("utf8").on("data", (c) => (prompt += c)).on("end", () => json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} })), true;
-  if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: handsOff, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
+  if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: handsOff, handoff_reason: "", reply, summary: "", bio_field: "none", send_set: sendSet }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d+)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
   if (req.method === "GET" && url.pathname.endsWith("/users")) return json(200, { users: [profiles.get(url.searchParams.get("ids")!)].filter(Boolean) }), true;
@@ -503,6 +504,10 @@ test("a set she says she sends always goes with the text, and 'where is it?' aft
     assert.equal((await getFan(A, "9097"))!.mode, "assistant");
     reply = "okay babe, here\u2019s the Stories set for $9.99. ready to see more of me?";
     assert.equal((await says("that is so hot")).price, 9.99); // her own words promise it
+    reply = "here it is babe, enjoy";
+    sendSet = 1;
+    assert.equal((await says("you are so hot")).price, 9.99); // no name in the text: the set the writer chose goes with it
+    sendSet = 0;
     reply = "okay babe, here's the Stories set for $5";
     const wrong = await says("mm tell me");
     assert.deepEqual([wrong.price, wrong.status], [null, "draft"]);
@@ -513,6 +518,8 @@ test("a set she says she sends always goes with the text, and 'where is it?' aft
     assert.deepEqual([owed.price, owed.text.includes("Stories set")], [9.99, true]);
     assert.equal((await getFan(A, "9097"))!.mode, "assistant");
     await she("here it is, my Stories set", 9.99, [{ id: "501", type: "photo" }]);
+    reply = "it's right above babe, just unlock it";
+    assert.deepEqual([(await says("where is it?")).text, (await getFan(A, "9097"))!.mode], ["it's right above babe, just unlock it", "assistant"]); // it waits unpaid: she says so
     await event("messages.received", "owedlast", { from_user_id: 9097, conversation_id: "c", message: { id: 9799, text: "i cant open it", created_at: new Date().toISOString(), user: { id: 9097, username: "u9097", name: "Rob" } } });
     await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
     await runWorkerTick();
