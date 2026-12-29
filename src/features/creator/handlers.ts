@@ -8,7 +8,7 @@ import { setSendModes } from "../accounts/queries.ts";
 import { assertMayStartAuto, recordEvent, requireAccountAccess, requirePermission } from "../accounts/service.ts";
 import { isAvatarUrl } from "../inbox/schema.ts";
 import { BUMP_TRIGGERS, cleanAdvanced, cleanTargeting, taughtLine } from "./schema.ts";
-import { changeListMembers, followingsOf, previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
+import { cancelMass, changeListMembers, massAudience, massSends, sendMass, followingsOf, previewFans, copyFrom, createBioRequest, createItem, creatorOf, itemsOf, importOfList, removeItem, requestedBio, saveItem, saveRequestedBio, sentPpvs, widelySentMessages, updateAdvanced, updateBio, updateFlags, updateTargeting, updateTrain, vaultFolders, vaultPage, vaultThumb, ofLists } from "./service.ts";
 import { bioRowOf, itemKindOf } from "./queries.ts";
 import type { ItemKind } from "./types.ts";
 import type { TeamPermission } from "../accounts/types.ts";
@@ -232,4 +232,31 @@ export const importListHandler: Handler = async (ctx) => {
   const b = parseBody(z.object({ name: text(60).min(1, "Give the list a name"), ofId: z.string().regex(/^[\w-]{1,30}$/) }), await ctx.json());
   await importOfList(account.user_id, account.account_id, b.name, b.ofId);
   return { ok: true };
+};
+
+// ---- mass messages (Super Mass)
+const listIds = z.array(z.number().int()).max(200);
+const MassBody = z.object({
+  id: z.uuid(), text: text(5000), media: z.array(z.object({ id: z.string().regex(/^\d{1,15}$/, "This media cannot be sent"), free: z.boolean().optional() })).max(200), tags: z.array(z.number().int().positive()).max(10),
+  price: z.number(), rules: z.unknown(), lists: listIds, exclude: listIds, audience: text(80), scheduleAt: z.number().int().nullable(),
+  expected: z.number().int().min(1).optional(), // the number of fans the person said yes to; without it nothing is sent, only counted
+}).refine((m) => m.text || m.media.length, "Write a message or add media")
+  .refine((m) => !/\{name\}/i.test(m.text), "Take {name} out: a mass message goes out with the same words to everyone")
+  .refine((m) => (m.media.some((x) => !x.free) ? m.price >= 3 && m.price <= 200 : m.price === 0), "The price must be between $3 and $200, and only for paid media");
+/** Building one is `workspace.super_mass`; sending it is its own permission. */
+export const massListHandler: Handler = async (ctx) => ({ sends: await massSends((await requireAccountAccess(ctx, "workspace.super_mass")).account_id) });
+export const massSendHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "ofm.mass_message");
+  const { expected, ...m } = parseBody(MassBody, await ctx.json());
+  if (expected === undefined) return { count: (await massAudience(account.account_id, m)).length };
+  const r = await sendMass(account.user_id, ctx.user.id, account.account_id, m, expected);
+  const what = r.status === "scheduled" ? "scheduled a mass message" : r.status === "sent" ? "sent a mass message" : r.status === "failed" ? "tried to send a mass message (it failed)" : "sent a mass message (OnlyFans did not confirm it)";
+  await recordEvent(account.user_id, ctx.user.id, `mass.${r.status}`, `${what} to ${r.recipients} ${r.recipients === 1 ? "fan" : "fans"}: "${m.text.slice(0, 60) || `${m.media.length} media`}"`, { accountId: account.account_id, severity: "important" });
+  return r;
+};
+export const massCancelHandler: Handler = async (ctx) => {
+  const account = await requireAccountAccess(ctx, "ofm.mass_message");
+  const status = await cancelMass(account.user_id, account.account_id, ctx.params.massId ?? "");
+  await recordEvent(account.user_id, ctx.user.id, "mass.cancelled", "cancelled a scheduled mass message", { accountId: account.account_id });
+  return { status };
 };

@@ -3,7 +3,7 @@ import { db } from "../../lib/db.ts";
 import type { BioValues, Rule, RuleGroup } from "./schema.ts";
 import type { FanView as Fan } from "../inbox/types.ts";
 import { SPEND_VERSION } from "../inbox/queries.ts";
-import type { ItemKind } from "./types.ts";
+import type { ItemKind, MassSend } from "./types.ts";
 
 type BioRow = { bio: BioValues; train: Record<string, string>; flags: { enabled: boolean; bump: boolean }; targeting: unknown; advanced: unknown; updated_at: number | null };
 export async function bioRowOf(accountId: string): Promise<BioRow> {
@@ -165,3 +165,29 @@ export async function fansWithoutStatsOf(accountId: string, limit: number, chats
   return [...chats, ...rest].map((r) => r.fan_id);
 }
 
+// ---- mass messages (Super Mass)
+/** Who a mass message goes to: the fans matching the rules, on any of `lists` (none = no list needed) and on none of `exclude`, the biggest spenders first. */
+export async function massAudience(accountId: string, rules: RuleGroup, lists: number[], exclude: number[], now: number, limit: number): Promise<string[]> {
+  const c = condOf(rules, now);
+  return (await db.all<{ fan_id: string }>(
+    `SELECT fan_id FROM fans f WHERE account_id = ? AND fan_id ~ '^[0-9]{1,15}$'${c ? ` AND ${c.sql}` : ""}
+       AND (cardinality(?::int[]) = 0 OR EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[])))
+       AND NOT EXISTS (SELECT 1 FROM creator_list_members m WHERE m.fan_id = f.fan_id AND m.list_id = ANY(?::int[]))
+     ORDER BY total_spend DESC, fan_id LIMIT ?`,
+    [accountId, ...(c?.params ?? []), lists, lists, exclude, limit],
+  )).map((r) => r.fan_id);
+}
+type MassRow = { id: string; account_id: string; text: string; media: number; price: number; audience: string; recipients: number; schedule_at: number | null; status: MassSend["status"]; queue_id: string | null; error: string | null; by: string | null; created_at: number };
+/** Books the send. False when this very send was already booked, or the same words were sent in the last 10 minutes and did not fail. */
+export const addMass = async (m: { id: string; accountId: string; text: string; media: number; price: number; audience: string; recipients: number; scheduleAt: number | null; by: number }): Promise<boolean> =>
+  (await db.all(
+    `INSERT INTO mass_sends (id, account_id, text, media, price, audience, recipients, schedule_at, status, created_by, created_at)
+     SELECT ?, ?, ?, ?::int, ?::numeric, ?, ?::int, ?::bigint, 'sending', ?::int, ?::bigint
+     WHERE NOT EXISTS (SELECT 1 FROM mass_sends WHERE account_id = ? AND text = ? AND media = ? AND status IN ('sending', 'sent', 'scheduled', 'unknown') AND created_at > ?)
+     ON CONFLICT (id) DO NOTHING RETURNING id`,
+    [m.id, m.accountId, m.text, m.media, m.price, m.audience, m.recipients, m.scheduleAt, m.by, Date.now(), m.accountId, m.text, m.media, Date.now() - 600_000],
+  )).length > 0;
+export const setMass = (id: string, status: MassSend["status"], queueId: string | null, error: string | null) =>
+  db.run("UPDATE mass_sends SET status = ?, queue_id = COALESCE(?, queue_id), error = ? WHERE id = ?", [status, queueId, error, id]);
+export const massOf = (accountId: string, id: string | null = null) =>
+  db.all<MassRow>("SELECT s.*, COALESCE(NULLIF(u.name, ''), u.email) AS by FROM mass_sends s LEFT JOIN users u ON u.id = s.created_by WHERE s.account_id = ? AND (?::text IS NULL OR s.id = ?) ORDER BY s.created_at DESC LIMIT 100", [accountId, id, id]);

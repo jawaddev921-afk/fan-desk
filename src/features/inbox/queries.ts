@@ -123,6 +123,7 @@ export const startedOverAt = async (accountId: string, fanId: string): Promise<n
 
 /** A message sent in OnlyFans that nobody wrote for this fan: he is not waiting for an answer, and it left within a minute of his subscribing (the automatic welcome) or 2 other fans got the same text in the last 30 days (a mass message). Ask before it is stored. */
 export async function isAutomaticMessage(accountId: string, fanId: string, text: string, now = Date.now()): Promise<boolean> {
+  if (text && (await db.one("SELECT 1 AS x FROM mass_sends WHERE account_id = ? AND btrim(text) = btrim(?) AND status IN ('sending', 'sent', 'scheduled', 'unknown') AND COALESCE(schedule_at, created_at) BETWEEN ? AND ? LIMIT 1", [accountId, text, now - 30 * 86_400_000, now + 60_000]))) return true; // our own mass message, also to one fan or to one who waits
   const last = await db.one<{ direction: string }>("SELECT direction FROM messages WHERE account_id = ? AND fan_id = ? AND source <> 'system' ORDER BY created_at DESC, id DESC LIMIT 1", [accountId, fanId]);
   if (last?.direction === "in") return false;
   if (await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND fan_id = ? AND subscribed_at > ?", [accountId, fanId, now - 60_000])) return true;

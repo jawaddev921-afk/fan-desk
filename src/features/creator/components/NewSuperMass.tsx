@@ -8,6 +8,7 @@ import { EmojiPicker } from "@/components/common/EmojiPicker.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
 import { zoneOffset, ZonePicker } from "@/components/common/ZonePicker.tsx";
 import { useSession } from "@/features/accounts/components/session.tsx";
+import { can } from "@/features/accounts/types.ts";
 import { enc } from "@/lib/client/api.ts";
 import { inHowLong, wallNow, wallToEpoch } from "@/lib/client/schedule.ts";
 import { ImportFromOnlyFans } from "./FanLists.tsx";
@@ -20,7 +21,7 @@ import { TagCreators, type Tag } from "./TagCreators.tsx";
 import { VaultPicker } from "./VaultPicker.tsx";
 import { useItems } from "./useItems.tsx";
 import type { LibraryMessage } from "@/features/library/types.ts";
-import type { ItemData } from "../types.ts";
+import type { ItemData, MassSend } from "../types.ts";
 
 const STEPS = ["Target", "Refine", "Message", "Pricing"];
 type Rule = { field: string; op: ">" | "<" | "="; value: string };
@@ -62,12 +63,12 @@ const inOneHour = (zone: string) => {
 };
 
 /**
- * "New Super Mass" (SuperCreator's wizard: Target, Refine, Message, Pricing, then Review). The steps were recorded; sending was not and is not switched on,
- * so Review only keeps the draft. The draft is saved in this browser by itself and picked up again ("Picking up the draft you left").
+ * "New Super Mass" (SuperCreator's wizard: Target, Refine, Message, Pricing, then Review). "Start sending" first asks the server how many fans it reaches,
+ * then sends only after a yes to that number. The draft is saved in this browser by itself and picked up again ("Picking up the draft you left").
  */
-export function NewSuperMass({ accountId, onClose, embedded = false }: { accountId: string; onClose: () => void; /** inside the Try Jazz playground: no dialog, its own draft */ embedded?: boolean }) {
+export function NewSuperMass({ accountId, onClose, onSent, embedded = false }: { accountId: string; onClose: () => void; onSent?: () => void; /** inside the Try Jazz playground: no dialog, its own draft */ embedded?: boolean }) {
   const key = `fan-desk:super-mass-draft:${accountId}${embedded ? ":practice" : ""}`;
-  const { call, run, setFlash } = useSession();
+  const { call, run, setFlash, me } = useSession();
   const { items, reload } = useItems(accountId, "fanlist", () => {});
   const [d, setD] = useState<Draft>(blank);
   const [resumed, setResumed] = useState(false);
@@ -119,6 +120,37 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
   const scheduleBad = d.later && (sendAt === null || !(sendAt >= Date.now() - 60_000)); // a time that has already passed (a minute of grace)
   /** Starts the message from a saved one: its text, its pictures (free when it has no price, paid when it has) and its price. All of it can still be changed. */
   const useSaved = (m: LibraryMessage) => set({ caption: m.text, media: m.media.map((x) => ({ ...x, free: m.price <= 0 && !m.aiPricing })), price: m.price > 0 ? String(m.price) : "", personalized: m.aiPricing });
+  const [ask, setAsk] = useState<{ id: string; count: number } | null>(null); // the yes before it goes out
+  const [busy, setBusy] = useState(false);
+  const cannotSend = me && me.role === "chatter" && !can(me, "ofm.mass_message") ? "Your role cannot send mass messages"
+    : /\{name\}/i.test(d.caption) ? "Take {name} out of the caption: everyone gets the same words"
+    : d.personalized && needsPrice ? "Personalized prices cannot be sent yet: choose one price"
+    : priceBad ? "Set a price first" : !d.caption.trim() && !d.media.length ? "There is no message or media to send" : scheduleBad ? "The send time has already passed" : null;
+  const massBody = (id: string) => ({ id, text: d.caption.trim(), media: d.media.map((m) => ({ id: m.id, free: !!m.free })), tags: d.tags.map((t) => t.id), price: needsPrice ? price : 0, rules: { match: "all", rules: rulesOf(segment, d.expired) }, lists: d.mode === "lists" ? d.audience : [], exclude: d.exclude, audience: audienceName, scheduleAt: sendAt });
+  const post = <T,>(body: object) => call<T>("POST", `/api/accounts/${enc(accountId)}/creator/mass`, body);
+  const startSending = () => run(async () => {
+    setBusy(true);
+    try {
+      const id = crypto.randomUUID();
+      const { count } = await post<{ count: number }>(massBody(id));
+      if (count) setAsk({ id, count }); else setFlash({ kind: "err", text: "The audience is empty: nobody would get this." });
+    } finally { setBusy(false); }
+  });
+  const reallySend = () => run(async () => {
+    if (!ask || busy) return;
+    const { id, count } = ask;
+    setAsk(null);
+    setBusy(true);
+    try {
+      const r = await post<{ status: MassSend["status"]; recipients: number; error: string | null }>({ ...massBody(id), expected: count });
+      const fans = `${r.recipients.toLocaleString()} ${r.recipients === 1 ? "fan" : "fans"}`;
+      onSent?.();
+      if (r.status === "failed") return setFlash({ kind: "err", text: `Not sent: ${r.error ?? "OnlyFans refused it"}` });
+      startOver();
+      onClose();
+      setFlash(r.status === "unknown" ? { kind: "err", text: "OnlyFans did not confirm this message. Look in OnlyFans before you send it again." } : { kind: "ok", text: r.status === "scheduled" ? `Scheduled for ${fans}.` : `Sent to ${fans}. OnlyFans delivers it in the next minutes.` });
+    } finally { setBusy(false); }
+  });
   const touched = d.step > 0 || !!d.caption.trim() || d.media.length > 0 || d.audience.length > 0;
   const close = () => { if (touched && !embedded) setFlash({ kind: "ok", text: "Draft saved. It will be here when you come back." }); onClose(); };
   const move = (id: string, toFree: boolean) => set({ media: d.media.map((m) => (m.id === id ? { ...m, free: toFree } : m)) });
@@ -151,7 +183,7 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
     <>
       {(d.step > 0 || review) && <button type="button" onClick={() => (sent ? setSent(false) : review ? setReview(false) : set({ step: d.step - 1 }))}>{review && !sent ? <><ArrowLeftIcon /> Back to edit</> : "Back"}</button>}
       <span className="grow" />
-      {review ? (sent ? <button type="button" className="primary" onClick={startOver}>New mass message</button> : embedded ? <button type="button" className="primary" disabled={priceBad || (!d.caption.trim() && !d.media.length)} onClick={() => setSent(true)}><SendIcon /> Start sending (mock)</button> : <button type="button" className="primary" disabled title="Sending a Super Mass is not switched on"><SendIcon /> Start sending</button>) : <button type="button" className="primary sm-next" disabled={(d.step === 3 && priceBad) || (d.step === 2 && ((!d.caption.trim() && !d.media.length) || scheduleBad))} onClick={next}>{lastStep ? <><FileTextIcon /> Review</> : <><ArrowRightIcon /> Next</>}</button>}
+      {review ? (sent ? <button type="button" className="primary" onClick={startOver}>New mass message</button> : embedded ? <button type="button" className="primary" disabled={priceBad || (!d.caption.trim() && !d.media.length)} onClick={() => setSent(true)}><SendIcon /> Start sending (mock)</button> : <>{cannotSend && <span className="muted">{cannotSend}</span>}<button type="button" className="primary" disabled={!!cannotSend || busy} onClick={() => void startSending()}><SendIcon /> {busy ? "One moment..." : d.later ? "Schedule" : "Start sending"}</button></>) : <button type="button" className="primary sm-next" disabled={(d.step === 3 && priceBad) || (d.step === 2 && ((!d.caption.trim() && !d.media.length) || scheduleBad))} onClick={next}>{lastStep ? <><FileTextIcon /> Review</> : <><ArrowRightIcon /> Next</>}</button>}
     </>
   );
 
@@ -165,7 +197,7 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
       ) : review ? (
         <div className="sm-cols">
           <div className="sm-main">
-            <div className="sm-ready"><span className="sm-ready-ic"><RocketIcon /></span><h3>Your message is ready to go</h3><p className="muted">{embedded ? "Start sending (mock) shows it in a few chats; nothing leaves Fan Desk." : "Your draft is saved in this browser. Sending is not switched on yet, so nothing leaves Fan Desk."}</p></div>
+            <div className="sm-ready"><span className="sm-ready-ic"><RocketIcon /></span><h3>Your message is ready to go</h3><p className="muted">{embedded ? "Start sending (mock) shows it in a few chats; nothing leaves Fan Desk." : "Check who gets it and what they see. You are asked once more before it goes out."}</p></div>
             <div className="sm-tiles">
               <div className="sm-tile"><small>Audience</small><b>{audienceName}</b><span>{reach == null ? "All fans" : `${reach.toLocaleString()} fans`}{d.exclude.length ? `, excluding ${d.exclude.length}` : ""}</span></div>
               <div className="sm-tile"><small>Price</small><b>{!needsPrice ? "Free" : d.personalized ? "Personalized" : money(price)}</b><span>{paid.length} paid, {free.length} free</span></div>
@@ -288,6 +320,7 @@ export function NewSuperMass({ accountId, onClose, embedded = false }: { account
           {preview}
         </div>
       )}
+      {ask && <ConfirmBox title={d.later ? "Schedule this mass message?" : "Send this mass message?"} text={`It goes to ${ask.count.toLocaleString()} ${ask.count === 1 ? "fan" : "fans"} ${d.later ? `at ${when}` : "right now"}, ${needsPrice ? `for ${money(price)}` : "for free"}.`} sub={d.later ? "You can cancel it here until it goes out." : "It cannot be taken back from Fan Desk."} yes={`${d.later ? "Schedule for" : "Send to"} ${ask.count.toLocaleString()} ${ask.count === 1 ? "fan" : "fans"}`} no="Not yet" onYes={() => void reallySend()} onNo={() => setAsk(null)} />}
       {switching && <ConfirmBox title="Switch audience mode?" text="Your selected audience and prices are cleared." sub="Message and media stay." yes="Switch" no="Keep current audience" danger={false} onYes={() => switchMode(switching)} onNo={() => setSwitching(null)} />}
       {saved && <SavedMessagePicker accountId={accountId} onClose={() => setSaved(false)} onPick={(m) => { setSaved(false); if (d.caption.trim() || d.media.length) setTpl(m); else useSaved(m); }} />}
       {tpl && <ConfirmBox title="Replace what you wrote?" text={`"${tpl.title || "This saved message"}" will replace your caption, media and price.`} sub="You can still change all of it afterwards." yes="Replace" no="Keep mine" danger={false} onYes={() => { useSaved(tpl); setTpl(null); }} onNo={() => setTpl(null)} />}

@@ -11,8 +11,9 @@ import { getAccount, getConnection } from "../accounts/queries.ts";
 import { getFan, herTypicalWords, ledgerRead, jazzMessages, recentPpvs, setFanStats, SPEND_VERSION, tipsOf, widelySent, type Fan } from "../inbox/queries.ts";
 import { htmlToText } from "../inbox/service.ts";
 import { config } from "../../lib/config.ts";
+import { apiMessage } from "../../lib/integrations/ofmapi.ts";
 import { asksForStory, BUMP_TRIGGERS, bioEmojis, askedService, buildWriterContext, closestAnswer, cleanAdvanced, cleanGroup, cleanBio, cleanTargeting, fanTurnsSince, isBuiltInSample, MAX_LIVE_UPDATES, type Advanced, type BioValues } from "./schema.ts";
-import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, OfList, SentPpv, VaultFolder } from "./types.ts";
+import type { CreatorView, FanPreview, Following, Item, ItemData, ItemKind, MassSend, OfList, SentPpv, VaultFolder } from "./types.ts";
 
 // ---- bio, train and flags
 export async function creatorOf(accountId: string): Promise<CreatorView> {
@@ -436,4 +437,63 @@ export async function bumpsOf(accountId: string, trigger: BumpTrigger) {
   if (!bumps.length) return null;
   const { newFans, oldFans, excludeLists } = cleanTargeting(row.targeting).bump;
   return { bumps, rules: { gapMs: adv.noBumpHours * 3_600_000, cooldownMs: adv.bumpCooldownDays * 24 * 3_600_000, minDays: newFans.on ? newFans.days : null, maxDays: oldFans.on ? oldFans.days : null, excludeLists } };
+}
+
+// ---- mass messages (Super Mass): one message to many fans, only ever started by a person
+const MAX_REACH = 100_000; // MassAudience.tsx says the same
+export type MassInput = { id: string; text: string; media: { id: string; free?: boolean }[]; tags: number[]; price: number; rules: unknown; lists: number[]; exclude: number[]; audience: string; scheduleAt: number | null };
+/** The fans it goes to now. A chosen list that is gone, or still being copied from OnlyFans, stops it: it would reach the wrong people. */
+export async function massAudience(accountId: string, m: Pick<MassInput, "rules" | "lists" | "exclude">): Promise<string[]> {
+  const known = await itemsOf(accountId, "fanlist");
+  for (const id of [...m.lists, ...m.exclude]) {
+    const list = known.find((l) => l.id === id);
+    if (!list) throw new HttpError(409, "One of the chosen fan lists was deleted. Choose the lists again.");
+    if ((list.data as { done?: boolean }).done === false) throw new HttpError(409, `The list "${list.data.name}" is still being copied from OnlyFans. Try again when it is finished.`);
+  }
+  return q.massAudience(accountId, cleanGroup(m.rules), m.lists, m.exclude, Date.now(), MAX_REACH);
+}
+/** Sends (or schedules) it once. `expected` is the number of fans the person said yes to: when it would now reach more, nothing is sent. */
+export async function sendMass(userId: number, byId: number, accountId: string, m: MassInput, expected: number): Promise<{ status: MassSend["status"]; recipients: number; error: string | null }> {
+  if (m.scheduleAt !== null && m.scheduleAt < Date.now() + 60_000) throw new HttpError(400, "That time has already passed. Pick a time that is still ahead.");
+  const fans = await massAudience(accountId, m);
+  if (!fans.length) throw new HttpError(400, "The audience is empty: nobody would get this.");
+  if (fans.length > expected) throw new HttpError(409, `This would now reach ${fans.length.toLocaleString("en-US")} fans, not ${expected.toLocaleString("en-US")}. Nothing was sent: check the audience again.`);
+  const api = await apiFor(userId);
+  if (!(await q.addMass({ id: m.id, accountId, text: m.text, media: m.media.length, price: m.price, audience: m.audience, recipients: fans.length, scheduleAt: m.scheduleAt, by: byId }))) throw new HttpError(409, "This message was already sent in the last 10 minutes. Nothing was sent again.");
+  const free = m.media.filter((x) => x.free).map((x) => Number(x.id));
+  const payload = {
+    ...(m.text && { text: m.text }), recipients: fans.map(Number),
+    ...(m.media.length && { media: m.media.map((x) => Number(x.id)) }), ...(m.tags.length && { tagUsers: m.tags }),
+    ...(m.price > 0 && { price: m.price, ...(free.length && { previewMediaIds: free }) }),
+    ...(m.scheduleAt !== null && { scheduleAt: new Date(m.scheduleAt).toISOString() }),
+  };
+  let status: MassSend["status"] = "unknown", queueId: string | null = null, error: string | null = null;
+  try {
+    const r = await api.massMessage(accountId, payload, m.id);
+    const id = r.body?.queueId ?? r.body?.id;
+    if (r.ok) { status = m.scheduleAt !== null ? "scheduled" : "sent"; queueId = id != null ? String(id) : null; }
+    else { status = [400, 401, 403, 404, 422, 429].includes(r.status) ? "failed" : "unknown"; error = apiMessage(r); } // anything else may still have gone out
+  } catch (err) {
+    error = `No answer from OnlyFans: ${String(err).slice(0, 200)}`;
+  }
+  await q.setMass(m.id, status, queueId, error);
+  return { status, recipients: fans.length, error };
+}
+const STUCK_MS = 5 * 60_000;
+export async function massSends(accountId: string): Promise<MassSend[]> {
+  const now = Date.now();
+  return (await q.massOf(accountId)).map((r) => ({
+    id: r.id, text: r.text, media: r.media, price: r.price, audience: r.audience, recipients: r.recipients, scheduleAt: r.schedule_at, error: r.error, by: r.by, createdAt: r.created_at,
+    status: r.status === "scheduled" && r.schedule_at! <= now ? "sent" : r.status === "sending" && now - r.created_at > STUCK_MS ? "unknown" : r.status,
+  }));
+}
+/** Cancels one that waits for its time. */
+export async function cancelMass(userId: number, accountId: string, id: string): Promise<MassSend["status"]> {
+  const m = must((await q.massOf(accountId, id))[0], "Not found");
+  if (m.status !== "scheduled" || m.schedule_at! <= Date.now() + 30_000) throw new HttpError(409, "It is already on its way or done, so it cannot be cancelled here.");
+  if (!m.queue_id) throw new HttpError(409, "OnlyFans gave no number for this message. Cancel it in OnlyFans.");
+  const r = await (await apiFor(userId)).cancelMassMessage(accountId, m.queue_id);
+  if (!r.ok || r.body?.success !== true) throw new HttpError(502, "OnlyFans did not cancel it. Check it in OnlyFans.");
+  await q.setMass(id, "cancelled", null, null);
+  return "cancelled";
 }

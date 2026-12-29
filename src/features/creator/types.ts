@@ -35,6 +35,9 @@ export type OfList = { id: string; name: string; type: string; usersCount: numbe
 export type VaultFolder = { id: string; name: string; photos: number; videos: number; audios: number };
 export type SentPpv = { text: string; price: number; media: Media[]; sentAt: number; fans?: number };
 
+/** A mass message sent or scheduled from Fan Desk. `unknown`: OnlyFans did not confirm it. */
+export type MassSend = { id: string; text: string; media: number; price: number; audience: string; recipients: number; scheduleAt: number | null; status: "sending" | "scheduled" | "sent" | "failed" | "unknown" | "cancelled"; error: string | null; by: string | null; createdAt: number };
+
 /** "Live preview" of a set of rules over the fans we know. */
 export type FanPreview = {
   total: number;

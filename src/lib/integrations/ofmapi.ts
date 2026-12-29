@@ -59,7 +59,7 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
    * One call. Reads share the key's slots (all callers of one key in this process; live reads and the import each have their own line, so a long import cannot starve the polls or a reply) and start at least `baseGap` apart; a read the provider
    * refuses with 429 waits what it asked for (at most 20 s) and tries again, three times. Sends are never delayed or repeated here.
    */
-  async function request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<ApiResult> {
+  async function request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}, timeoutMs = method === "GET" ? 60_000 : 30_000): Promise<ApiResult> {
     const read = method === "GET";
     const paced = read && baseGap > 0;
     const accountId = importHooks && read ? accountOf(path) : null;
@@ -79,7 +79,7 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
           ...extra,
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(method === "GET" ? 60_000 : 30_000), // reads from OnlyFans are sometimes slow; a send must not wait that long
+        signal: AbortSignal.timeout(timeoutMs), // reads from OnlyFans are sometimes slow; a send must not wait that long
       });
       const out: ApiResult = {
         ok: res.ok,
@@ -179,5 +179,9 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
       if (r.status === 400 || r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) return { kind: "failed", error: `HTTP ${r.status} ${apiMessage(r)}` };
       return { kind: "unknown", error: `HTTP ${r.status} ${apiMessage(r)}`.trim() };
     },
+    /** One message to many fans: `{ text, media, price, previewMediaIds, tagUsers, recipients, scheduleAt }` -> `{ id, queueId }`. Never repeated here: a lost answer may still have gone out. */
+    massMessage: (account: string, payload: unknown, idempotencyKey: string) => request("POST", `/accounts/${enc(account)}/mass-messages`, payload, { "Idempotency-Key": idempotencyKey }, 100_000),
+    /** Cancels a scheduled mass message: `{ success }`. Only before it is sent: afterwards the same call may delete its statistics instead. */
+    cancelMassMessage: (account: string, queueId: string) => request("DELETE", `/accounts/${enc(account)}/messages-queue/${enc(queueId)}`),
   };
 }

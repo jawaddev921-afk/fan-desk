@@ -54,6 +54,8 @@ export async function startFakeOfmapi(ageDays: number[], pageSize = 3, first?: (
       const rows = Array.from({ length: Math.max(0, Math.min(25 - from, 10)) }, (_, i) => ({ id: 5000 + from + i, username: `creator${from + i}`, name: from + i === 0 ? "Tom &amp; Jerry" : `Creator ${from + i}`, avatar: null }));
       return json(200, { followings: rows, cursor: String(from + rows.length), hasMore: from + rows.length < 25 });
     }
+    if (req.method === "POST" && /\/mass-messages$/.test(url.pathname)) return json(201, { id: 9001, queueId: 9001 });
+    if (req.method === "DELETE" && /\/messages-queue\/\d+$/.test(url.pathname)) return json(200, { success: true });
     // Lists, members, spend and fan search for the Creator rules.
     m = url.pathname.match(/^\/v1\/accounts\/[^/]+\/lists$/);
     if (m) return json(200, { lists: [{ id: "77", name: "Old fans", type: "custom", usersCount: 25 }], cursor: null, hasMore: false });
