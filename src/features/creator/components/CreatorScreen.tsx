@@ -47,7 +47,7 @@ export function CreatorScreen({ accountId }: { accountId: string }) {
   });
   /** Draft or auto-send, for replies or for bumps. Auto-send reaches real fans with nobody reading it first, so it is asked once. */
   const mode = async (key: "sendMode" | "bumpMode", to: string) => {
-    const what = key === "sendMode" ? `While "Handle chats with AI" is on, ${AI_NAME} answers every fan by itself, and the replies drafted in the last 12 hours go out too, except those with a warning.` : `While "Bump fans" is on, your bump messages go out by themselves.`;
+    const what = key === "sendMode" ? `While "Handle chats with AI" is on, ${AI_NAME} answers every fan by itself, and every reply waiting in To review goes out too, however old it is, about three chats a minute. Only those with a problem to fix stay.` : `While "Bump fans" is on, your bump messages go out by themselves.`;
     if (to !== account[key] && (to === "draft" || (await confirm(`${what} Nobody reads a message before it goes out.`, "Use auto-send")))) await flag({ [key]: to });
   };
   const off = !view.flags.enabled;

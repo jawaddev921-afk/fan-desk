@@ -838,14 +838,14 @@ const BREAKER_LIMIT = 3;
 /** A random wait between the account's shortest and longest, in ms. */
 export const randomWaitMs = (l: { delayMinSec: number; delayMaxSec: number }, rnd: () => number = Math.random): number => Math.round((l.delayMinSec + rnd() * (l.delayMaxSec - l.delayMinSec)) * 1000);
 
-/** Auto-send was switched on for the whole account (never by the switch of one chat): the replies that waited go out too, one chat after the other. `guardAuto` still checks each one right before it is sent; one with a warning, a bump or one older than LATE_MS stays a draft. */
+/** Auto-send was switched on for the whole account (never by the switch of one chat): every reply that waited goes out too, one chat after the other. `guardAuto` still checks each one right before it is sent; one with a problem to fix and a bump stay drafts. */
 async function releaseDrafts(accountId: string): Promise<void> {
   const account = await getAccount(accountId);
   if (!account) return;
   const { autoLimits } = parseSettings(account.settings);
   const waits = new Map<string, number>();
-  for (const d of await store.draftsForAuto(accountId, Date.now() - LATE_MS)) {
-    if (!waits.has(d.fan_id)) waits.set(d.fan_id, randomWaitMs(autoLimits) + waits.size * 5_000);
+  for (const d of await store.draftsForAuto(accountId)) {
+    if (!waits.has(d.fan_id)) waits.set(d.fan_id, randomWaitMs(autoLimits) + waits.size * 20_000); // about three chats a minute: a long list must not look like a machine
     await store.queueDraft(d.id, waits.get(d.fan_id)!);
   }
 }
