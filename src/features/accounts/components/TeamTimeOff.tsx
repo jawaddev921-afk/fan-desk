@@ -110,7 +110,7 @@ export function TeamTimeOff({ members = [] }: { members?: { id: number; label: s
                     </>
                   )}
                   {l.away && data.manager && l.chats > 0 && <button type="button" onClick={() => setMoving(l)}>Move their chats</button>}
-                  {(mine || data.manager) && (l.status === "pending" || l.status === "approved") && <button type="button" onClick={() => void act(l, { action: "cancel" }, "Cancelled.")}>Cancel</button>}
+                  {((mine && l.status === "pending") || ((mine || data.manager) && l.status === "approved")) && <button type="button" onClick={() => void act(l, { action: "cancel" }, "Cancelled.")}>Cancel</button>}
                 </div>
               </li>
             );

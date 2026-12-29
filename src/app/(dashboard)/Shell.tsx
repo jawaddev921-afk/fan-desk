@@ -5,8 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/client/api.ts";
 import { useSession } from "@/features/accounts/components/session.tsx";
-import { PresenceContext } from "@/features/accounts/components/presence.tsx";
-import { can, type Presence, type TeamPermission } from "@/features/accounts/types.ts";
+import { AlertsContext, PresenceContext } from "@/features/accounts/components/presence.tsx";
+import { can, managesTeam, type Presence, type TeamPermission } from "@/features/accounts/types.ts";
 import { ProfileMenu } from "./ProfileMenu.tsx";
 import { TABS } from "@/config/navigation.ts";
 
@@ -72,7 +72,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav className="tabs" aria-label="Main">
           {visibleTabs.map((t) => {
             const active = pathname === t.href || pathname.startsWith(`${t.href}/`);
-            const count = t.href === "/inbox" ? waiting : t.href === "/team" ? alerts : 0;
+            const count = t.href === "/inbox" ? waiting : t.href === "/team" && !managesTeam(me) ? alerts : 0; // who manages the team sees it on the Work tab of that page
             return (
               <Link key={t.href} href={t.href} prefetch className={`tab${active ? " active" : ""}`} aria-current={active ? "page" : undefined}>
                 {t.label}
@@ -85,7 +85,7 @@ export function Shell({ children }: { children: ReactNode }) {
         {credits != null && <span className="chip" title="OFMAPI credits left">{credits} credits</span>}
         <ProfileMenu name={me.name} email={me.email} credits={credits} onLogout={async () => { await call("POST", "/api/auth/logout").catch(() => {}); router.replace("/login"); }} />
       </header>
-      <PresenceContext value={presence}><div className="content">{children}</div></PresenceContext>
+      <PresenceContext value={presence}><AlertsContext value={alerts}><div className="content">{children}</div></AlertsContext></PresenceContext>
     </div>
   );
 }

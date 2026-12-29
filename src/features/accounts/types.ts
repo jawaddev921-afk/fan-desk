@@ -283,6 +283,8 @@ export function can(me: { role: "owner" | "chatter"; team: TeamAccess } | null |
   if (!me) return false;
   return me.role === "owner" || me.team.permissions.includes(permission);
 }
+/** Whether this person gets the Team page with its tabs (People, Work...) instead of only their own access. */
+export const managesTeam = (me: Parameters<typeof can>[0]) => (["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"] as const).some((p) => can(me, p));
 
 /** draft = a person approves each message, auto = it goes out by itself. */
 export type SendMode = "draft" | "auto";

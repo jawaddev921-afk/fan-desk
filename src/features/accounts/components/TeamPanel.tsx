@@ -1,19 +1,19 @@
 "use client";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/common/Avatar.tsx";
 import { useDialogs } from "@/components/common/Dialogs.tsx";
 import { Loading } from "@/components/common/Loading.tsx";
 import { Modal } from "@/components/common/Modal.tsx";
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, CopyIcon, FilterIcon, InfoIcon, ListIcon, LockIcon, PencilIcon, PlusIcon, SearchIcon, SortIcon, TrashIcon, UserIcon, UsersIcon } from "@/components/common/icons.tsx";
-import { can, defaultSection, takesChats, PERMISSION_GROUPS, rolePurpose, TEAM_PERMISSIONS, teamSections, type AccountView, type MeView, type PermissionColumn, type TeamAccess, type TeamPermission, type TeamRole, type TeamSection } from "../types.ts";
+import { can, defaultSection, managesTeam, takesChats, PERMISSION_GROUPS, rolePurpose, TEAM_PERMISSIONS, teamSections, type AccountView, type MeView, type PermissionColumn, type TeamAccess, type TeamPermission, type TeamRole, type TeamSection } from "../types.ts";
 import { MoveChatsDialog } from "./MoveChatsDialog.tsx";
 import { TeamAlerts } from "./TeamAlerts.tsx";
 import { TeamNeedsYou } from "./TeamNeedsYou.tsx";
 import { TeamTimeOff } from "./TeamTimeOff.tsx";
 import { MyNumbers, TeamInsights } from "./TeamInsights.tsx";
-import { PresenceTag } from "./presence.tsx";
+import { AlertsContext, PresenceTag } from "./presence.tsx";
 import { useSession } from "./session.tsx";
 
 type Member = {
@@ -944,6 +944,7 @@ function OwnerTeam({ me }: { me: MeView }) {
     }
   }, [call]);
   useEffect(() => { void load(); }, [load]);
+  const alerts = useContext(AlertsContext);
   const [section, setSection] = useState<TeamSection>(defaultSection(me.role === "owner" ? "Owner" : me.team.role));
   const [removing, setRemoving] = useState<{ m: Member; chats: number } | null>(null); // asked before a member with chats is removed (a hook: it stays above the early return)
   if (!team) return <Loading />;
@@ -1053,7 +1054,7 @@ function OwnerTeam({ me }: { me: MeView }) {
       {sections.length > 1 && (
         <div className="tm-tabs tm-sections" role="tablist" aria-label="Team sections">
           {sections.map((x) => (
-            <button key={x.id} type="button" role="tab" aria-selected={section === x.id} className={section === x.id ? "on" : ""} onClick={() => setSection(x.id)}>{x.label}</button>
+            <button key={x.id} type="button" role="tab" aria-selected={section === x.id} className={section === x.id ? "on" : ""} onClick={() => setSection(x.id)}>{x.label}{x.id === "work" && alerts > 0 && <span className="count" aria-label={`${alerts} alerts`}>{alerts}</span>}</button>
           ))}
         </div>
       )}
@@ -1301,7 +1302,6 @@ export function TeamPanel() {
   if (!me) return null;
   if (me.pendingTeam) return <PendingTeam me={me} />;
   if (me.role === "owner") return me.connection ? <OwnerTeam me={me} /> : <JoinTeam />;
-  const canManageTeam = (["team.add_remove_creators", "team.approve_remove_members", "team.assign_creators", "team.roles_management", "team.edit_member_settings"] as const).some((p) => can(me, p));
-  if (canManageTeam) return <OwnerTeam me={me} />;
+  if (managesTeam(me)) return <OwnerTeam me={me} />;
   return <ChatterTeam me={me} />;
 }

@@ -5,6 +5,8 @@ import type { Presence } from "../types.ts";
 
 /** Team member id to their status, refreshed with the alerts poll in Shell. Empty for someone who does not manage the team. */
 export const PresenceContext = createContext<Record<number, Presence>>({});
+/** Unread team alerts of this person, read by the same poll in Shell.tsx. */
+export const AlertsContext = createContext(0);
 export const usePresence = () => useContext(PresenceContext);
 
 const NAMES = { online: "Online", idle: "Idle", away: "Away" } as const;
