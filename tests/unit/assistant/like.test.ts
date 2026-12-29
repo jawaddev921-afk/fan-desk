@@ -13,12 +13,15 @@ let refuse = false;
 let silent = false;
 let busy = false;
 let reply = ""; // what the model writes; empty = no credits
+let keepPrompt = false;
+let prompt = ""; // what the model was told, while keepPrompt is on
 let handsOff = false; // the model gives up
 let hangUp = () => {};
 const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   const send = req.method === "POST" && url.pathname.match(/\/conversations\/(\d+)\/messages$/);
   if (url.pathname.endsWith("/chat/completions") && silent) return (hangUp = () => req.socket.destroy()), true; // the model never answers
   if (url.pathname.endsWith("/chat/completions") && busy) return json(429, {}), true;
+  if (url.pathname.endsWith("/chat/completions") && keepPrompt) return req.setEncoding("utf8").on("data", (c) => (prompt += c)).on("end", () => json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: false, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} })), true;
   if (url.pathname.endsWith("/chat/completions") && reply) return json(200, { choices: [{ message: { content: JSON.stringify({ intent: "buying", needs_human: handsOff, handoff_reason: "", reply, summary: "", bio_field: "none" }) } }], usage: {} }), true;
   if (url.pathname.endsWith("/chat/completions")) return json(402, {}), true; // Venice: no credits left
   if (req.method === "GET" && /\/conversations\/(777|90\d+)$/.test(url.pathname)) return json(200, { messages: [], cursor: null, hasMore: false }), true;
@@ -420,11 +423,15 @@ test("a message of the last 3 days gets a reply when Jazz comes on; after 12 hou
   }
   await db.run("UPDATE accounts SET ai_enabled = 1 WHERE account_id = ?", [A]);
   reply = "mm it was good babe, yours?";
+  keepPrompt = true;
   try {
     await runWorkerTick();
   } finally {
     reply = "";
+    keepPrompt = false;
   }
+  assert.equal(prompt.split("nobody answered him").length - 1, 1); // only the one of 30 hours is told so
+  prompt = "";
   const got = await db.all<{ fan_id: string; status: string; error: string | null }>("SELECT fan_id, status, error FROM outbox WHERE account_id = ? AND fan_id IN ('90961','90962','90963') ORDER BY fan_id", [A]);
   assert.deepEqual(got, [{ fan_id: "90962", status: "draft", error: "He wrote 30 hours ago. Read it before you send it." }, { fan_id: "90963", status: "queued", error: null }]);
   await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id IN ('90961','90962','90963')", [A]);
@@ -457,6 +464,59 @@ test("a fan asks for a set she sells: it is attached, locked at its price; one h
     const again = await asks(907, "send me the stories set");
     assert.equal(again!.status, "draft");
     assert.match(again!.error!, /already paid for something in "Stories set"/);
+  } finally {
+    reply = "";
+  }
+});
+
+test("a fan asks what else she has: the model is told to offer a set at its price, not to send him to her page", async () => {
+  await event("messages.received", "sell1", { from_user_id: 909, conversation_id: "c", message: { id: 9490, text: "Does your payed profile have more xxx content?", created_at: new Date().toISOString(), user: { id: 909, username: "u909", name: "Lalo" } } });
+  await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+  reply = "mm my Stories set is the one you want, $9.99, want it?";
+  keepPrompt = true;
+  try {
+    await runWorkerTick();
+  } finally {
+    reply = "";
+    keepPrompt = false;
+  }
+  assert.match(prompt, /this is the moment to sell[^]*Stories set: \$9\.99[^]*Never send him to her page/);
+  assert.deepEqual(await db.one("SELECT status, error, price FROM outbox WHERE account_id = ? AND fan_id = '909'", [A]), { status: "draft", error: null, price: null });
+});
+
+test("a set she says she sends always goes with the text, and 'where is it?' after an empty promise gets it", async () => {
+  let n = 9700;
+  const out = () => db.all<{ text: string; status: string; error: string | null; price: number | null }>("SELECT text, status, error, price FROM outbox WHERE account_id = ? AND fan_id = '9097' ORDER BY created_at, id", [A]);
+  const says = async (text: string) => {
+    await event("messages.received", `owed${n}`, { from_user_id: 9097, conversation_id: "c", message: { id: n++, text, created_at: new Date().toISOString(), user: { id: 9097, username: "u9097", name: "Rob" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    const last = (await out()).at(-1)!;
+    await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id = '9097'", [A]);
+    return last;
+  };
+  const she = (text: string, price: number | null = null, media: object[] = []) => db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, price, media, created_at) VALUES (?, '9097', 'out', 'assistant', ?, ?, ?::jsonb, ?)", [A, text, price, JSON.stringify(media), Date.now()]);
+  try {
+    reply = "right by the ocean babe, so pretty";
+    await she("i found the cutest little beach today");
+    assert.equal((await says("where is it?")).text, "right by the ocean babe, so pretty"); // nothing was sent or promised: she answers
+    assert.equal((await getFan(A, "9097"))!.mode, "assistant");
+    reply = "okay babe, here\u2019s the Stories set for $9.99. ready to see more of me?";
+    assert.equal((await says("that is so hot")).price, 9.99); // her own words promise it
+    reply = "okay babe, here's the Stories set for $5";
+    const wrong = await says("mm tell me");
+    assert.deepEqual([wrong.price, wrong.status], [null, "draft"]);
+    assert.match(wrong.error!, /Check it|price/);
+    reply = "";
+    await she("okay babe, here\u2019s the Stories set for $9.99. ready to see more of me?");
+    const owed = await says("where is it?");
+    assert.deepEqual([owed.price, owed.text.includes("Stories set")], [9.99, true]);
+    assert.equal((await getFan(A, "9097"))!.mode, "assistant");
+    await she("here it is, my Stories set", 9.99, [{ id: "501", type: "photo" }]);
+    await event("messages.received", "owedlast", { from_user_id: 9097, conversation_id: "c", message: { id: 9799, text: "i cant open it", created_at: new Date().toISOString(), user: { id: 9097, username: "u9097", name: "Rob" } } });
+    await db.run("UPDATE reply_jobs SET run_at = 0 WHERE account_id = ?", [A]);
+    await runWorkerTick();
+    assert.equal((await getFan(A, "9097"))!.mode, "human"); // it did go out: a person looks
   } finally {
     reply = "";
   }

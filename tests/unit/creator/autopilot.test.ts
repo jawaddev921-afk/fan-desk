@@ -570,3 +570,17 @@ test("a keyword counts as a whole word, and 'show me more' asks for content", as
   assert.deepEqual(["what is this", "Hi babe", "any discounts?", "too  expensive!"].map((t) => keywordHit(["hi", "discount", "too expensive"], t)), [false, true, true, true]);
   assert.deepEqual(["show me more", "send me something", "got any videos?", "send me more info", "show me love"].map(asksForContent), [true, true, true, false, false]);
 });
+
+test("a fan who asks for content is offered her sets, not her page: which ones, and when not", async () => {
+  const { setsToOffer } = await import("../../../src/features/creator/schema.ts");
+  const p = (name: string, price: number, progression: number, bundle = false) => ({ name, price, progression, bundle, tags: [], description: "" });
+  const sets = [p("Full nudes set", 39.99, 4), p("Stories set", 9.99, 1), p("Both", 19.99, 1, true), p("Shower set", 14.99, 2)];
+  const names = (text: string, chat: { text: string; direction: string; price: number | null }[] = []) => setsToOffer(sets, text, chat).map((x) => x.name);
+  const ladder = ["Stories set", "Shower set", "Full nudes set"];
+  for (const t of ["Does your payed profile have more xxx content?", "got any nudes?", "do you have explicit videos?", "I want more content"]) assert.deepEqual(names(t), ladder, t);
+  assert.deepEqual(names("any shower videos?"), ["Shower set"]);
+  assert.deepEqual(names("any pics in heels?"), []); // no set has it: nothing wrong is offered
+  assert.deepEqual(names("love your content"), []);
+  assert.deepEqual(names("how was your day?"), []);
+  assert.deepEqual(names("how much is it?", [{ text: "want my Shower set? $14.99", direction: "out", price: null }]), []); // that offer goes on
+});

@@ -184,6 +184,7 @@ test("which set the fan asks for: by its name, or a yes right after she named it
   assert.equal(pick([line("here you go", "out", 9.99, [{ id: "Stories set" }]), line("nice", "in"), more]), "Boobs set"); // not the one he was sent already
   assert.equal(pick([line("want to tell me about your day?")]), null); // a yes to small talk is not an order
   assert.equal(pick([more], "hi"), null);
+  assert.equal(pick([line("good, i love that \u{1F608} ready for more?")], "yes! show me more\u{1F608}"), "Stories set");
   for (const no of ["hi", "i love your boobs", "the stories set is too expensive", "i don't want the boobs set", "can you send your ass set", "send the empty set", "send me the free set"]) assert.equal(got(no, "the Threesome set is $24.99"), null, no);
 });
 

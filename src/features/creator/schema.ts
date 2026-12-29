@@ -751,8 +751,37 @@ export function fanTurnsSince(messages: readonly { source: string; created_at: n
 export const asksForStory = (text: string) => /\b(tell me|tell us|story|stories|experience|experiences|details|explain|describe|what happened|how did|go on)\b/i.test(text);
 const nameWords = (t: string) => (t.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) => w.replace(/ies$/, "y").replace(/s$/, "")); // "story set" also means "Stories set"
 /** She asks if he wants to see something ("want to see more?"): a plain yes to it is an order, not a reason to ask again. */
-const OFFERS = /\b(want|wanna|should i|shall i|ready to|like to)\b[^?.!]*\b(see|peek|look|show|send|unlock)\b[^?]*\?/i;
+const OFFERS = /\bready for (more|it|this|that)\b[^?.!]*\?|\b(want|wanna|should i|shall i|ready to|like to)\b[^?.!]*\b(see|peek|look|show|send|unlock)\b[^?]*\?/i;
 type Said = { text: string; direction: string; price: number | null; media: { id: string }[] };
+/** The set this text names ("stories and boobs" is the bundle, not one of the two). */
+const namedIn = <T extends { name: string; price: number; media: { id: string }[] }>(products: T[], text: string): T | null => {
+  const said = new Set(nameWords(text));
+  return products
+    .filter((p) => p.price > 0 && p.media.length)
+    .map((p) => ({ p, words: nameWords(p.name).filter((w) => !["set", "bundle", "the", "and", "my"].includes(w)) }))
+    .filter((x) => x.words.length && x.words.every((w) => said.has(w)))
+    .sort((a, b) => b.words.length - a.words.length)[0]?.p ?? null;
+};
+const HANDS_OVER = /\bhere(?:'?s| is| are| it is| you go)\b|\b(?:sending|sent) (?:you|u|it|over)\b/i;
+/** The set her text says she hands over now ("here's my Stories set for $9.99"): it must really go with it. */
+export const promisedProduct = <T extends { name: string; price: number; media: { id: string }[] }>(products: T[], herText: string): T | null => {
+  const text = herText.replace(/[\u2018\u2019]/g, "'");
+  return HANDS_OVER.test(text) ? namedIn(products, text) : null;
+};
+/** Whether something of this set already went out locked in this chat. */
+export const wasSent = (p: { media: { id: string }[] }, chat: Said[]): boolean => {
+  const sent = new Set(chat.flatMap((m) => (m.direction === "out" && m.price ? m.media.map((x) => x.id) : [])));
+  return p.media.some((m) => sent.has(m.id));
+};
+/** Whether she sent something in this chat, or said she would: only then can "where is it?" mean that it did not arrive. */
+export const sentOrPromised = (chat: Said[]): boolean =>
+  chat.some((m) => m.direction === "out" && (!!m.price || m.media.length > 0 || HANDS_OVER.test(m.text.replace(/[\u2018\u2019]/g, "'")) || /\b(send|sending|sent)\b/i.test(m.text)));
+/** "where is it?" after she said "here's my ..." with nothing attached: that set is owed to him. Null when she promised nothing, or it did go out. `chat` ends before his last message. */
+export function owedProduct<T extends { name: string; price: number; media: { id: string }[] }>(products: T[], chat: Said[]): T | null {
+  const herLast = chat.findLast((m) => m.direction === "out");
+  const p = herLast && !herLast.price && !herLast.media.length ? promisedProduct(products, herLast.text) : null;
+  return p && !wasSent(p, chat) ? p : null;
+}
 /**
  * The live product to attach: the one the fan asks for by name ("send me your stories set"), or says yes to. A yes to "want to see more?" without a name gets the set
  * they were just talking about, else the first one he was not sent yet. Null = nothing to attach. `chat` ends before his last message.
@@ -763,22 +792,14 @@ export function askedProduct<T extends { name: string; price: number; progressio
   if (/\b(don'?t|dont|not|no|never|already|expensive|too much|cheaper|discount)\b/.test(text)) return null;
   // only a plain yes: "yes send your other set" is about something else
   const said = text.match(/[a-z']+/g) ?? [];
-  const yes = said.some((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|send|want)$/.test(w)) && said.every((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|please|pls|plz|send|want|i|it|me|that|babe|baby|do|now)$/.test(w));
-  const named = (t: string, from = products) => {
-    const said = new Set(nameWords(t));
-    return from
-      .filter((p) => p.price > 0 && p.media.length)
-      .map((p) => ({ p, words: nameWords(p.name).filter((w) => !["set", "bundle", "the", "and", "my"].includes(w)) }))
-      .filter((x) => x.words.length && x.words.every((w) => said.has(w)))
-      .sort((a, b) => b.words.length - a.words.length)[0]?.p ?? null; // "stories and boobs" is the bundle, not one of the two
-  };
+  const yes = said.some((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|send|want)$/.test(w)) && said.every((w) => /^(yes|yeah|yea|yep|yup|sure|ok|okay|please|pls|plz|send|want|i|it|me|that|babe|baby|do|now|show|see|more|to)$/.test(w));
+  const named = (t: string, from = products) => namedIn(from, t);
   const wants = /\b(send|sets?|bundle|pics?|photos?|videos?|vids?|buy|unlock|ppv|show me|let me see|(want|wanna|like|love|can i|could i)( to)? see)\b/.test(text);
   const asked = wants ? named(text) : null;
   if (asked || !yes || !herLast || herLast.price) return asked;
   const offered = named(herLast.text);
   if (offered || !OFFERS.test(herLast.text)) return offered;
-  const sent = new Set(chat.flatMap((m) => (m.direction === "out" && m.price ? m.media.map((x) => x.id) : [])));
-  const fresh = products.filter((p) => p.price > 0 && p.media.length && !p.media.some((m) => sent.has(m.id))).sort((a, b) => a.progression - b.progression || a.price - b.price);
+  const fresh = products.filter((p) => p.price > 0 && p.media.length && !wasSent(p, chat)).sort((a, b) => a.progression - b.progression || a.price - b.price);
   return chat.slice(-8).reverse().map((m) => named(m.text, fresh)).find(Boolean) ?? fresh[0] ?? null;
 }
 
@@ -835,17 +856,30 @@ export const isCustomRequest = { test: (t: string) => CUSTOM_RX.test(t) };
 
 /** What starts a script from a fan's message: one of its keywords, or him asking for something to buy (a custom request is a person's). Used by the simulator and by real chats. */
 export const keywordHit = (keywords: string[] | undefined, text: string) => (keywords ?? []).some((k) => k.trim() && new RegExp(`(?<![\\p{L}\\p{N}])${k.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}s?(?![\\p{L}\\p{N}])`, "iu").test(text)); // whole words: "hi" is not in "this"
-export const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|content|bundle|menu)\b/i;
+export const BUYING = /\b(how much|price|buy|purchase|for sale|videos?|vids?|pics?|photos?|nudes?|xxx|content|bundle|menu)\b/i;
 /** "Show me more", "send me something": he wants to see something without a word for it. */
 const ASKS_MORE = /\b(show|send) me (some ?(thing|more)|sth|smth|more)\b(?! (about|info|details|time))/i;
 export const asksForContent = (text: string) => (BUYING.test(text) || ASKS_MORE.test(text)) && !isCustomRequest.test(text);
 
-const PLAIN_ASK = new Set(nameWords("a an the and or of on in with for to from at by is are was do does did have has had got get getting give send sent sending show showing see seen look looking want wanna wants need like love would could can may will let lets know tell ask buy buying bought purchase sell selling sale much many how what whats which when where who why there here any some something anything else more other another new latest newest today tonight now later again also just only still really please pls plz thanks thank babe baby bby hey hello hun honey sexy hot hottest naughty spicy nice good great best beautiful gorgeous cute amazing favorite favourite dirty nude nudes you your yours youre u ur me my mine myself i im id ive it its that this these those them one ones all available cost costs price prices priced pic pics picture pictures photo photos video videos vid vids clip clips content media stuff set sets bundle bundles menu ppv unlock exclusive full long short free cheap about yes yeah yep ok okay so then if but not no dont wow omg lol haha"));
+const PLAIN_ASK = new Set(nameWords("a an the and or of on in with for to from at by is are was do does did have has had got get getting give send sent sending show showing see seen look looking want wanna wants need like love would could can may will let lets know tell ask buy buying bought purchase sell selling sale much many how what whats which when where who why there here any some something anything else more other another new latest newest today tonight now later again also just only still really please pls plz thanks thank babe baby bby hey hello hun honey sexy hot hottest naughty spicy nice good great best beautiful gorgeous cute amazing favorite favourite dirty nude nudes you your yours youre u ur me my mine myself i im id ive it its that this these those them one ones all available cost costs price prices priced pic pics picture pictures photo photos video videos vid vids clip clips content media stuff set sets bundle bundles menu ppv unlock exclusive full long short free cheap about yes yeah yep ok okay so then if but not no dont wow omg lol haha xxx porn explicit uncensored nsfw adult paid payed page profile account onlyfans"));
 /** What in particular he asks for ("got any pics in heels?" = heel); empty for a plain "got any pics?". A word we do not know counts as particular: then no wrong set goes out, Jazz answers. */
 export const askedKind = (text: string): string[] => (asksForContent(text) ? [...new Set(nameWords(text.replace(/['\u2019]/g, "")))].filter((w) => w.length > 2 && !/^\d+$/.test(w) && !PLAIN_ASK.has(w)) : []);
 type Described = { name: string; tags: string[]; description: string };
 /** The set's name, tags or description say every one of these words. */
 export const fitsAsk = (p: Described, kind: string[]) => { const has = new Set(nameWords(`${p.name} ${p.tags.join(" ")} ${p.description}`)); return kind.every((w) => has.has(w)); };
+type Shown = Described & { price: number; progression: number; bundle?: boolean };
+/**
+ * The sets to offer when he asks for her content and nothing else answers it: the one that has what he asks for, else the first of her ladder (at most 4, the writer picks one).
+ * Empty when he only mentions it ("love your content"), asks for something no set has, or she offered something in her last texts: that offer goes on.
+ */
+export function setsToOffer<T extends Shown>(products: T[], fanText: string, chat: Pick<Said, "text" | "direction" | "price">[]): T[] {
+  if (!asksForContent(fanText) || !/\?|\b(send|show|want|wanna|need|see|buy|more)\b/i.test(fanText)) return [];
+  if (chat.filter((m) => m.direction === "out").slice(-3).some((m) => m.price || /\$\s?\d/.test(m.text))) return [];
+  const ladder = products.filter((p) => p.price > 0 && !p.bundle).sort((a, b) => a.progression - b.progression || a.price - b.price);
+  if (!askedKind(fanText).length) return ladder.slice(0, 4);
+  const fit = fittingSet(ladder, fanText);
+  return fit ? [fit] : [];
+}
 export const fittingSet = <T extends Described>(products: T[], text: string): T | null => { const kind = askedKind(text); return kind.length ? (products.find((p) => fitsAsk(p, kind)) ?? null) : null; };
 
 type Version = { id: number; data: { versionOf?: number; gapDays?: number } };

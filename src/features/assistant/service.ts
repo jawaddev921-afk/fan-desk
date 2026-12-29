@@ -10,9 +10,9 @@ import { singleton } from "../../lib/singleton.ts";
 import { rateLimit } from "../auth/service.ts";
 import { addWaitAlerts, alertRecipients, awayNow, apiFor, LEVEL_REMINDER, aiClientFor, pauseAuto, recordEvent, sendsAlone } from "../accounts/service.ts";
 import type { Item, ItemData } from "../creator/types.ts";
-import { askedProduct, fakesPpv, polishReply } from "../creator/schema.ts";
+import { askedProduct, fakesPpv, owedProduct, polishReply, promisedProduct, sentOrPromised, wasSent } from "../creator/schema.ts";
 import { handoffLabel, isServiceReason, notArrived, restrictedTopic, SERVICE_HOLD, SERVICE_NO, serviceReason, violation } from "./schema.ts";
-import { asksAboutHer, askedKind, asksForContent, asksForFacts, fitsAsk, fittingSet, isBotQuestion, isCustomRequest, keywordHit, versionWaits } from "../creator/schema.ts";
+import { asksAboutHer, askedKind, asksForContent, asksForFacts, fitsAsk, fittingSet, setsToOffer, isBotQuestion, isCustomRequest, keywordHit, versionWaits } from "../creator/schema.ts";
 export { asksForFacts, isBotQuestion }; // the rules live in the browser-safe schema so Try Jazz applies them too
 import { avoidWordsOf, bumpEnabled, bumpsOf, createItem, creatorEnabled, itemsOf, jazzAfterPayment, quietRules, runListSyncs, runSpendFill, syncScriptEvents, targetingVerdict, writerContext, type BumpTrigger } from "../creator/service.ts";
 import { bumpAccountIds } from "../creator/queries.ts";
@@ -64,7 +64,7 @@ What you do:
 - Keep messages short (1-3 sentences), like a text, not an email: fragments are fine, at most one question, no lists, no "let me know if...".
 - Never state as fact anything about her content, videos, takedowns, schedule or what she "just posted" unless it is written above. If a fan asks something you cannot know, tease, keep it vague, or ask them something back.
 - Do not end every reply with a question: ask him something back in about half of your replies at most, otherwise just react or tease. Never add a new fact about her to fill the space.
-- Never say "keep it PG" or "keep it clean", and never refuse or lecture about flirting, unless her explicitness level is Keep It Clean. React to what the fan actually said, in your own words; do not start every reply with "Hey babe".
+- Never say "keep it PG" or "keep it clean", and never refuse or lecture about flirting, unless her explicitness level is Keep It Clean. React to what the fan actually said, in your own words. A question gets its plain answer first (is Mia your sister? "yess she is"), about exactly what he asked, so he never has to guess what you mean; tease or add something only after that; do not start every reply with "Hey babe".
 - A fan asking for a discount, a cheaper price or saying it is too expensive is a normal sales moment: do NOT hand off. Never promise a discount or invent a price; say the price is what it is, and offer a cheaper item that is on the menu (or say you can save it for him).
 - Only quote items and prices that appear on the menu. Never invent prices, discounts, delivery times, or content.
 - Never promise anything on ${s.name}'s behalf beyond what the menu and rules say.
@@ -319,7 +319,7 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   const own = await aiClientFor(account.user_id); // the owner's own Venice key, if they added one in the Jazz tab
   const demo = own ? null : config.demoAi;
   const profile = await writerContext(accountId, message, demo || own?.small ? SMALL_PROFILE : undefined); // the free demo model reads only about 8,000 tokens a minute: a short profile and a short history let two or three drafts fit in it
-  const say = (text: string) => polishReply(text, { username: "preview", lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords });
+  const say = (text: string, maxWords = profile.maxWords) => polishReply(text, { username: "preview", lowercase: profile.lowercase, emojis: profile.emojis, maxWords });
   const banned = followUp ? null : restrictedTopic(message);
   if (banned) {
     const warn = turns.slice(0, -1).some((t) => t.from === "fan" && restrictedTopic(t.text)) ? null : banned.warning; // one warning, then a person
@@ -332,14 +332,15 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
   // the owner's own Venice key if they added one; else the free demo model (Try Jazz only: made-up messages, never real fan chats)
   const client = own ?? (demo ? veniceClient(demo.key, demo.model, { baseUrl: demo.url, jsonObject: true }) : null);
   if (!client && config.aiProvider !== "ollama") throw new HttpError(400, NO_KEY);
+  const sets = followUp || instruction ? [] : setsToOffer(profile.products, message, history.slice(0, -1));
   let decision: AssistantDecision;
   let usage: Usage;
   try {
-    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : notOffered(profile.service)), profile.fallback, profile.closest, client));
+    ({ decision, usage } = await decideReply(parseSettings(account.settings), fan, demo || own?.small ? history.slice(-8) : history, profile.text + (instruction ? stepNudge(instruction) : followUp ? FOLLOW_UP : notOffered(profile.service) || sellNudge(sets)), profile.fallback, profile.closest, client));
   } catch (err) {
     throw new HttpError(502, `The writer is not available: ${err instanceof Error ? err.message.slice(0, 160) : "unknown error"}`);
   }
-  return { reply: say(decision.reply), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model, script: decision.script };
+  return { reply: say(decision.reply, sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : undefined), needsHuman: decision.needs_human, reason: decision.handoff_reason, intent: decision.intent, summary: decision.summary, model: usage.model, script: decision.script };
 }
 
 // ---- worker: reply jobs and sending
@@ -447,7 +448,8 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
     await setFanMode(accountId, fanId, "human", FACT_REASON); // no model call: a person answers this
     return;
   }
-  if (notArrived(last.text)) {
+  const owed = notArrived(last.text) ? owedProduct(profile.products, history.slice(0, -1)) : null;
+  if (notArrived(last.text) && !owed && sentOrPromised(history.slice(0, -1))) { // she sent or promised nothing: it is about something else, and the writer answers from the chat
     await setFanMode(accountId, fanId, "human", ARRIVED_REASON); // no model call: it can only guess that it was sent
     return;
   }
@@ -462,9 +464,14 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
   }
   const known = await factsFor(accountId, fanId); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
-  const set = askedProduct(profile.products, last.text, history.slice(0, -1));
+  let set = owed ?? askedProduct(profile.products, last.text, history.slice(0, -1));
   if (!late && await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
-  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service)), profile.fallback, profile.closest, client);
+  if (owed) { // she said "here's my ..." and nothing was attached: now it is, without asking the model
+    await draftOrQueue(account, fan, polishReply(`here it is babe 😘 my ${owed.name}, $${owed.price}`, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: SELLING_WORDS }), settings, profile.prices, late, owed);
+    return;
+  }
+  const sets = set || profile.service ? [] : setsToOffer(notOfferedYet(await shelfOf(accountId, fanId)), last.text, history.slice(0, -1));
+  const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service) || sellNudge(sets)) + lateNudge(last.created_at), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
   await rescore(accountId, fanId);
@@ -486,11 +493,17 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
   }
   if (decision.script && !late && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
 
+  // "here's my Stories set" goes out with that set, never as an empty promise
+  const promised = set || profile.service ? null : promisedProduct(profile.products, decision.reply);
+  const says = decision.reply.match(/\$\s?\d+(?:\.\d+)?/g) ?? [];
+  const fits = promised && !wasSent(promised, history) && says.every((x) => Number(x.replace(/[$\s]/g, "")) === promised.price);
+  if (fits) set = promised;
   const bought = set ? await boughtMedia(accountId, fanId) : null;
   const hold = set?.media.some((m) => bought!.has(m.id))
     ? `The fan already paid for something in "${set.name}". Check before you send it again.`
+    : promised && !fits ? `${AI_NAME} says she sends "${promised.name}", but it already went out or the price is wrong. Check it before you send it.`
     : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : late;
-  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set ? Math.max(profile.maxWords, 35) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
+  await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set || sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
 }
 
 const PAID = /^\[(tip|PPV purchase)( \$|\])/; // how the inbox notes a payment in the chat
@@ -532,6 +545,11 @@ async function answerOldChat(account: Account, fan: Fan, w: Writer): Promise<voi
   await draftOrQueue(account, fan, polishReply(text, { username: fan.username, lowercase: w.profile.lowercase, emojis: w.profile.emojis, maxWords: w.profile.maxWords }), w.settings, w.profile.prices, `Old chat: he wrote ${days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`}. Read it before you send it.`);
 }
 
+/** He waited long: the reply says so, instead of answering as if he had just written. */
+const lateNudge = (writtenAt: number) => (Date.now() - writtenAt > LATE_MS ? "\n\nHe wrote this many hours ago and nobody answered him. Begin with a few warm words that she is only answering now (never give or invent a reason), then answer what he asked, all of it when he wrote more than once, and end with something that makes him want to write back." : "");
+/** He asks for her content: the reply sells, it does not send him to her page. */
+const sellNudge = (sets: ItemData["product"][]) => (sets.length ? `\n\nThe fan asks for her content: this is the moment to sell. Offer exactly ONE of these sets by its name and its exact price, tease it in a few words and ask if he wants it. It comes as a pay-to-unlock message once he says yes, nothing is sent yet. Take the first one unless he clearly wants something more explicit:\n${sets.map((p) => `- ${p.name}: $${p.price}${p.description ? `. ${p.description.slice(0, 120)}` : ""}`).join("\n")}\nNever send him to her page, profile or feed, and say nothing about what is there or on another page of hers.` : "");
+const SELLING_WORDS = 35; // room for the name and the price
 /** A set goes out locked with this reply: the text must fit it. */
 const attachNudge = (p: ItemData["product"]) => {
   const n = (type: string) => p.media.filter((m) => m.type === type).length;
@@ -738,10 +756,11 @@ async function shelfOf(accountId: string, fanId: string): Promise<Shelf> {
     offered: new Set(out.filter((o) => o.status === "sent" && o.created_at > since).flatMap((o) => o.media ?? [])),
   };
 }
+const notOfferedYet = ({ products, offered }: Shelf) => products.map((p) => p.data).filter((p) => !p.media.some((m) => offered.has(m.id)));
 /** The set a step offers, or null when he has it or it is off. 0 = one he was not offered yet: the one that fits what he last asked for, else the first of her ladder. */
-function stepSet({ products, offered }: Shelf, productId: number, history: Message[]): ItemData["product"] | null {
-  if (productId) return products.find((p) => p.id === productId)?.data ?? null;
-  const ladder = products.map((p) => p.data).filter((p) => !p.bundle && !p.media.some((m) => offered.has(m.id))).sort((a, b) => a.progression - b.progression);
+function stepSet(shelf: Shelf, productId: number, history: Message[]): ItemData["product"] | null {
+  if (productId) return shelf.products.find((p) => p.id === productId)?.data ?? null;
+  const ladder = notOfferedYet(shelf).filter((p) => !p.bundle).sort((a, b) => a.progression - b.progression);
   return history.filter((m) => m.source === "fan").slice(-6).reverse().map((m) => fittingSet(ladder, m.text)).find(Boolean) ?? ladder[0] ?? null;
 }
 
@@ -1223,9 +1242,10 @@ export async function writeForFan(accountId: string, fanId: string, hints: Write
   const lastFan = [...history].reverse().find((m) => m.source === "fan") ?? history.at(-1)!;
   const profile = await writerContext(accountId, lastFan.text);
   const known = await factsFor(accountId, fanId);
-  const { decision, usage } = await decideReply(settings, fan, history, profile.text + known + hintsBlock(hints), profile.fallback, profile.closest, client);
+  const sets = profile.service ? [] : setsToOffer(notOfferedYet(await shelfOf(accountId, fanId)), lastFan.text, history.filter((m) => m !== lastFan));
+  const { decision, usage } = await decideReply(settings, fan, history, profile.text + known + sellNudge(sets) + lateNudge(lastFan.created_at) + hintsBlock(hints), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
-  const text = polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords });
+  const text = polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: sets.length ? Math.max(profile.maxWords, SELLING_WORDS) : profile.maxWords });
   if (decision.needs_human || !text.trim()) throw new HttpError(409, decision.handoff_reason || "Jazz would leave this one to a person: write it yourself.");
   return { text };
 }
