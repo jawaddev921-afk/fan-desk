@@ -637,3 +637,30 @@ test("a service ticked in the Bio gets one warm line and a person; one not ticke
     handsOff = false;
   }
 });
+
+test("switching auto-send on for the whole account also sends the drafts that waited: not one with a warning, an old one, a bump, or one of a chat that is on Draft or with a person", async () => {
+  const add = async (fan: string, o: { error?: string; ageH?: number; campaign?: "tip"; aiMode?: "draft"; mode?: string } = {}) => {
+    await db.run("INSERT INTO fans (account_id, fan_id, username, name, has_chat, last_message_at, ai_mode, mode) VALUES (?, ?, ?, 'Al', true, ?, ?, ?)", [A, fan, `u${fan}`, Date.now(), o.aiMode ?? null, o.mode ?? "assistant"]);
+    const id = await store.createOutboxItem(A, fan, `soft morning light ${fan}`, "assistant", "draft", o.error ?? null, null, { campaign: o.campaign });
+    if (o.ageH) await db.run("UPDATE outbox SET created_at = ? WHERE id = ?", [Date.now() - o.ageH * 3_600_000, id]);
+    return id;
+  };
+  const status = async (id: string) => (await store.getOutboxItem(id))!.status;
+  const one = await add("9301");
+  const stay = [await add("9303", { error: "Mentions a price that is not on the menu." }), await add("9304", { ageH: 13 }), await add("9305", { campaign: "tip" }), await add("9306", { aiMode: "draft" }), await add("9307", { mode: "human" })];
+  const { flagsHandler } = await import("../../../src/features/creator/handlers.ts");
+  const flags = (sendMode: string) => flagsHandler({ user, params: { accountId: A }, json: async () => ({ sendMode }), url: new URL("http://x/") } as never);
+  await flags("auto"); // the whole account
+  try {
+    assert.equal(await status(one), "queued");
+    for (const id of stay) assert.equal(await status(id), "draft");
+    await db.run("UPDATE outbox SET next_attempt_at = 0 WHERE id = ?", [one]);
+    await runWorkerTick();
+    assert.equal(await status(one), "sent"); // through the checks right before a send
+    await db.run("UPDATE outbox SET created_at = ? WHERE id = ?", [Date.now(), stay[1]!]); // fresh now, but nobody switches anything on
+    await flags("auto");
+    assert.equal(await status(stay[1]!), "draft");
+  } finally {
+    await flags("draft");
+  }
+});

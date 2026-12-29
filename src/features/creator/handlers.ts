@@ -2,6 +2,7 @@
 import "server-only";
 import { z } from "zod";
 import { config } from "../../lib/config.ts";
+import { bus } from "../../lib/events.ts";
 import { shrink } from "../../lib/image.ts";
 import { HttpError, must, parseBody, type Ctx, type Handler, type PublicHandler } from "../../lib/http.ts";
 import { setSendModes } from "../accounts/queries.ts";
@@ -95,6 +96,8 @@ export const flagsHandler: Handler = async (ctx) => {
   await setSendModes(account.account_id, sendMode, bumpMode);
   // preserve no-op shape
   await updateFlags(account.user_id, account.account_id, { enabled: nextEnabled !== current.enabled ? nextEnabled : undefined, bump: patch.bump, handleChats: patch.handleChats });
+  const wasAuto = current.enabled && account.ai_enabled === 1 && account.send_mode === "auto";
+  if (nextEnabled && nextHandle && sendMode === "auto" && !wasAuto) await bus.emit("auto:on", account.account_id);
   return { ok: true };
 };
 export const listItemsHandler: Handler = async (ctx) => {

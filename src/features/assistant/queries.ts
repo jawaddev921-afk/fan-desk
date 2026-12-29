@@ -179,6 +179,17 @@ export async function deleteAccountAssistantData(accountId: string): Promise<voi
   await db.run("DELETE FROM usage WHERE account_id = ?", [accountId]);
 }
 
+/** The drafts auto-send may take over: replies nobody has to look at (no reason on them, except that auto-send was off), not older than `since`, in chats Jazz answers on auto now. */
+export const draftsForAuto = (accountId: string, since: number) =>
+  db.all<{ id: string; fan_id: string }>(
+    `SELECT o.id, o.fan_id FROM outbox o JOIN fans f ON f.account_id = o.account_id AND f.fan_id = o.fan_id JOIN accounts a ON a.account_id = o.account_id
+     WHERE o.account_id = ? AND o.status = 'draft' AND o.source = 'assistant' AND o.campaign IS NULL AND (o.error IS NULL OR o.error LIKE 'Auto-send %')
+       AND o.created_at > ? AND f.mode = 'assistant' AND COALESCE(f.ai_mode, a.send_mode) = 'auto' AND a.auto_paused_at IS NULL ORDER BY o.created_at`,
+    [accountId, since],
+  );
+export const queueDraft = (id: string, delayMs: number) =>
+  db.run("UPDATE outbox SET status = 'queued', decision = 'auto', guard = NULL, error = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'draft'", [Date.now() + delayMs, Date.now(), id]);
+
 export async function approveDraft(id: string, editedText: string | null, approvedBy: number): Promise<void> {
   await db.run("UPDATE outbox SET status = 'queued', draft_text = text, text = COALESCE(?, text), error = NULL, approved_by = ?, updated_at = ? WHERE id = ?", [editedText, approvedBy, Date.now(), id]);
 }

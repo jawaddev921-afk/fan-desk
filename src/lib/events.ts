@@ -28,6 +28,8 @@ type Events = {
   "account:posted": [accountId: string, what: "post" | "story"];
   /** "Handle chats with AI" was switched off for the account. */
   "ai:off": [accountId: string];
+  /** Replies of this account go out by themselves from now on. */
+  "auto:on": [accountId: string];
   /** The user removed their OFMAPI key: stop all pending sends for these accounts. */
   "connection:removed": [accountIds: string[]];
 };

@@ -838,6 +838,18 @@ const BREAKER_LIMIT = 3;
 /** A random wait between the account's shortest and longest, in ms. */
 export const randomWaitMs = (l: { delayMinSec: number; delayMaxSec: number }, rnd: () => number = Math.random): number => Math.round((l.delayMinSec + rnd() * (l.delayMaxSec - l.delayMinSec)) * 1000);
 
+/** Auto-send was switched on for the whole account (never by the switch of one chat): the replies that waited go out too, one chat after the other. `guardAuto` still checks each one right before it is sent; one with a warning, a bump or one older than LATE_MS stays a draft. */
+async function releaseDrafts(accountId: string): Promise<void> {
+  const account = await getAccount(accountId);
+  if (!account) return;
+  const { autoLimits } = parseSettings(account.settings);
+  const waits = new Map<string, number>();
+  for (const d of await store.draftsForAuto(accountId, Date.now() - LATE_MS)) {
+    if (!waits.has(d.fan_id)) waits.set(d.fan_id, randomWaitMs(autoLimits) + waits.size * 5_000);
+    await store.queueDraft(d.id, waits.get(d.fan_id)!);
+  }
+}
+
 /** The first of the creator's avoid-words (whole words or phrases, any case) found in the text, else null. */
 export function hitsAvoidWord(text: string, words: string[]): string | null {
   const lower = text.toLowerCase();
@@ -1075,6 +1087,7 @@ export function startAssistant({ loop }: { loop: boolean }): void {
   state.started = true;
   bus.on("fan:message", (accountId, fanId, opts) => store.scheduleReply(accountId, fanId, opts.delayMs ?? config.replyDebounceMs));
   bus.on("fan:message", store.dropBumps);
+  bus.on("auto:on", releaseDrafts);
   bus.on("ai:off", store.stopWaiting);
   bus.on("ai:off", clearChatAi); // "Handle chats" switched off stops every chat, also the ones switched on one by one
   bus.on("fan:typing", (accountId, fanId) => store.delayReplyIfPending(accountId, fanId, 8000));

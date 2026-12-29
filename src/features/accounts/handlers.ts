@@ -48,6 +48,7 @@ export const updateAccountHandler: Handler = async (ctx) => {
   if (ai_enabled) await (turningOn ? requireWriter : requireConnection)(account.user_id);
   await saveSettings(account.account_id, JSON.stringify(settings), ai_enabled, send_mode);
   if (turningOff) await bus.emit("ai:off", account.account_id);
+  if (ai_enabled && send_mode === "auto" && (turningOn || modeChanged)) await bus.emit("auto:on", account.account_id);
   return { ok: true };
 };
 
