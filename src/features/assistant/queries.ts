@@ -242,19 +242,17 @@ export async function waitingCounts(accountId: string, now = Date.now()) {
   ]);
   return { ...n!, left };
 }
-/** Picks the next `count` of them who wrote between `since` and `until`, whoever spent most first, one every `gapMs` behind those already in the line: the model and OnlyFans are asked slowly. */
-export async function startWaiting(accountId: string, since: number, count: number, gapMs: number, until = Date.now(), now = Date.now()): Promise<number> {
+/** Picks the next `count` of them who wrote after `since`, whoever spent most first, one every `gapMs` behind those already in the line: the model and OnlyFans are asked slowly. */
+export async function startWaiting(accountId: string, since: number, count: number, gapMs: number, now = Date.now()): Promise<number> {
   const picked = await db.all<{ fan_id: string }>(
-    `WITH next AS (SELECT f.fan_id, row_number() OVER (ORDER BY f.total_spend DESC NULLS LAST, last.created_at DESC) - 1 AS nr ${WAITING} AND last.created_at > ? AND last.created_at <= ? ORDER BY nr LIMIT ?),
+    `WITH next AS (SELECT f.fan_id, row_number() OVER (ORDER BY f.total_spend DESC NULLS LAST, last.created_at DESC) - 1 AS nr ${WAITING} AND last.created_at > ? ORDER BY nr LIMIT ?),
           marked AS (UPDATE fans SET catch_up_at = ? FROM next WHERE fans.account_id = ? AND fans.fan_id = next.fan_id)
      INSERT INTO reply_jobs (account_id, fan_id, run_at, old_chat) SELECT ?::text, fan_id, ?::bigint + (nr + (SELECT COUNT(*) FROM reply_jobs l WHERE l.account_id = ? AND l.old_chat)) * ?::bigint, true FROM next ON CONFLICT (account_id, fan_id) DO NOTHING RETURNING fan_id`,
-    [accountId, now, since, until, count, now, accountId, accountId, now, accountId, gapMs],
+    [accountId, now, since, count, now, accountId, accountId, now, accountId, gapMs],
   );
   return picked.length;
 }
-export const waitingLeft = async (accountId: string) => (await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM reply_jobs WHERE account_id = ? AND old_chat", [accountId]))!.n;
-/** The accounts where Jazz answers every fan. */
-export const accountsOnJazz = () => db.all<{ account_id: string }>("SELECT account_id FROM accounts WHERE ai_enabled = 1");
+const waitingLeft = async (accountId: string) => (await db.one<{ n: number }>("SELECT COUNT(*) AS n FROM reply_jobs WHERE account_id = ? AND old_chat", [accountId]))!.n;
 /** Handle chats went off: the line stops, and whoever stood in it waits again. */
 export async function stopWaiting(accountId: string): Promise<void> {
   await db.run("WITH gone AS (DELETE FROM reply_jobs WHERE account_id = ? AND old_chat RETURNING fan_id) UPDATE fans SET catch_up_at = NULL FROM gone WHERE fans.account_id = ? AND fans.fan_id = gone.fan_id", [accountId, accountId]);
@@ -420,11 +418,11 @@ export const fansForQuickFacts = (limit: number) =>
     [limit],
   );
 export const markQuickFacts = (accountId: string, fanId: string) => db.run("UPDATE fans SET facts_at = ? WHERE account_id = ? AND fan_id = ?", [Date.now(), accountId, fanId]);
-/** Chats of accounts with Jazz on and an AI key, whose fan wrote after `activeSince` and since the AI last read them, and not in the last `everyMs`. */
+/** Chats of accounts with Jazz on and an AI key, whose fan wrote after `activeSince` and since the AI last read them, and not in the last `everyMs`. Not other creators and promotions: Jazz does not answer them. */
 export const fansForAiFacts = (activeSince: number, everyMs: number, limit: number) =>
   db.all<{ account_id: string; fan_id: string }>(
     `SELECT f.account_id, f.fan_id FROM fans f JOIN accounts a ON a.account_id = f.account_id
-     WHERE a.ai_enabled = 1 AND EXISTS (SELECT 1 FROM ai_keys k WHERE k.user_id = a.user_id) AND f.has_chat AND f.last_message_at > ? AND f.last_message_at > COALESCE(f.ai_facts_at, 0) AND COALESCE(f.ai_facts_at, 0) < ?
+     WHERE a.ai_enabled = 1 AND EXISTS (SELECT 1 FROM ai_keys k WHERE k.user_id = a.user_id) AND f.has_chat AND f.last_message_at > ? AND f.last_message_at > COALESCE(f.ai_facts_at, 0) AND COALESCE(f.ai_facts_at, 0) < ? AND (f.ai_on OR NOT ${NOT_A_FAN})
      ORDER BY f.last_message_at DESC LIMIT ?`,
     [activeSince, Date.now() - everyMs, limit],
   );

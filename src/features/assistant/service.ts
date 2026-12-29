@@ -781,24 +781,13 @@ async function replyFailed(accountId: string, fanId: string, err: unknown): Prom
   await setFanMode(accountId, fanId, "human", `${AI_NAME} could not write a reply: ${String((err as Error)?.message ?? err).slice(0, 120)}`);
 }
 
-/** An old chat that could not be written is no emergency: it is tried again in a minute (the service is busy) or in 6 hours (no credits, an error), and after a day the next batch may take it. */
+/** An old chat that could not be written is no emergency: the whole batch waits 15 minutes when the service is busy (new messages need the room), one alone 6 hours after another error, and after a day he can be picked again. */
+const OLD_CHAT_BUSY_MS = 15 * 60 * 1000;
 const OLD_CHAT_RETRY_MS = 6 * 60 * 60 * 1000;
-export const OLD_CHAT_GAP_MS = 20_000;
-const OLD_CHAT_LINE = 200;
-/** Handle chats is on: whoever wrote in the last 30 days and got no answer gets a draft without anyone asking. The first 12 hours belong to the normal reply. */
-export async function runWaitingChats(now = Date.now()): Promise<void> {
-  const state = singleton("waiting-check", () => ({ at: 0 }));
-  if (now - state.at < BUMP_CHECK_MS) return;
-  state.at = now;
-  for (const { account_id: id } of await store.accountsOnJazz()) {
-    if (!(await creatorEnabled(id))) continue;
-    const room = OLD_CHAT_LINE - (await store.waitingLeft(id));
-    if (room > 0) await store.startWaiting(id, now - 30 * DAY_MS, room, OLD_CHAT_GAP_MS, now - STALE_MS);
-  }
-}
+export const OLD_CHAT_GAP_MS = 60_000;
 async function oldChatFailed(accountId: string, fanId: string, err: unknown): Promise<void> {
   console.error(`[worker] old chat ${accountId}/${fanId}:`, err);
-  if (await store.retryWaiting(accountId, fanId, isBusy(err) ? 60_000 : OLD_CHAT_RETRY_MS, isBusy(err))) return;
+  if (await store.retryWaiting(accountId, fanId, isBusy(err) ? OLD_CHAT_BUSY_MS : OLD_CHAT_RETRY_MS, isBusy(err))) return;
   await store.releaseWaiting(accountId, fanId);
 }
 
@@ -1036,7 +1025,6 @@ export async function runWorkerTick(limitMs = JOB_LIMIT_MS): Promise<void> {
   });
   await step("checks", async () => {
     await within(limitMs, runEscalations()).catch((err) => console.error("[worker] escalations:", err));
-    await within(limitMs, runWaitingChats()).catch((err) => console.error("[worker] waiting chats:", err));
     await within(limitMs, runQuietBumps()).catch((err) => console.error("[worker] bumps:", err));
     await within(limitMs, syncScriptEvents()).catch((err) => console.error("[worker] script events:", err));
     await within(limitMs, runExpiredScripts()).catch((err) => console.error("[worker] expired:", err));

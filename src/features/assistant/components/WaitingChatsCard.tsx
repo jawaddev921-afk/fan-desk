@@ -9,13 +9,13 @@ import { Select } from "@/components/common/Select.tsx";
 
 const COUNTS = ["10", "25", "50", "200"].map((n) => ({ value: n, label: `${n} drafts` }));
 
-/** Fans who wrote before Jazz was on and never got an answer: those of the last 30 days get a draft by themselves, older ones a batch at a time. */
+/** Fans who wrote before Jazz was on and never got an answer: a person asks for drafts, a batch at a time. */
 export function WaitingChatsCard() {
   const { account, call, run } = useSession();
   const url = account && `/api/accounts/${enc(account.accountId)}/waiting-chats`;
   const [w, setW] = useState<WaitingChatsView | null>(null);
   const [denied, setDenied] = useState(false); // only who may change Jazz's settings sees this card
-  const [days, setDays] = useState("90");
+  const [days, setDays] = useState("30");
   const [count, setCount] = useState("10");
   const [busy, setBusy] = useState(false);
   const writing = !!w?.left;
@@ -35,20 +35,18 @@ export function WaitingChatsCard() {
     await run(async () => setW(await call<WaitingChatsView>("POST", url, { days: Number(days), count: Number(count) })));
     setBusy(false);
   };
-  const n = w ? { "90": w.d90, "0": w.all }[days]! : 0;
-  const older = w ? w.all - w.d30 : 0;
+  const n = w ? { "30": w.d30, "90": w.d90, "0": w.all }[days]! : 0;
   return (
     <div className="card">
       <h2>Waiting chats</h2>
       {!w ? <Loading /> : (
         <>
-          <p className="muted">{`While "Handle chats with AI" is on, fans who wrote in the last 30 days and got no answer get a draft by themselves, the biggest spenders first. Nothing is sent until a person approves it.`}</p>
+          <p className="muted">{`Fans who wrote and never got an answer. ${AI_NAME} writes to them only when you ask, the biggest spenders first, about one a minute. They share the AI limit with new messages, so start with a few. Nothing is sent until a person approves it.`}</p>
           {writing && <p>{AI_NAME} is writing. {w.left} to go. The drafts are in the Inbox under &ldquo;To review&rdquo;.</p>}
-          {older === 0 ? !writing && <p className="muted">Nobody else is waiting.</p> : (
+          {w.all === 0 ? !writing && <p className="muted">Nobody else is waiting.</p> : (
             <>
-              <p className="muted">{older} more wrote longer ago. {AI_NAME} writes to them only when you ask.</p>
               <div className="row">
-                <Select ariaLabel="Who wrote in" value={days} onChange={setDays} options={[["90", "the last 90 days", w.d90], ["0", "any time", w.all]].map(([v, label, k]) => ({ value: String(v), label: `Wrote in ${label} (${k})` }))} />
+                <Select ariaLabel="Who wrote in" value={days} onChange={setDays} options={[["30", "the last 30 days", w.d30], ["90", "the last 90 days", w.d90], ["0", "any time", w.all]].map(([v, label, k]) => ({ value: String(v), label: `Wrote in ${label} (${k})` }))} />
                 <Select ariaLabel="How many now" value={count} onChange={setCount} options={COUNTS} />
                 <button type="button" className="primary" disabled={busy || !account?.aiEnabled || n === 0} title={account?.aiEnabled ? undefined : `Switch "Handle chats with AI" on in the Creator tab first`} onClick={() => void start()}>Write drafts</button>
               </div>
