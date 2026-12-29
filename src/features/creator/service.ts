@@ -458,9 +458,10 @@ export async function sendMass(userId: number, byId: number, accountId: string, 
   const fans = await massAudience(accountId, m);
   if (!fans.length) throw new HttpError(400, "The audience is empty: nobody would get this.");
   if (fans.length > expected) throw new HttpError(409, `This would now reach ${fans.length.toLocaleString("en-US")} fans, not ${expected.toLocaleString("en-US")}. Nothing was sent: check the audience again.`);
+  const free = m.media.filter((x) => x.free).map((x) => Number(x.id));
+  if (fans.length === 1 && m.price > 0 && free.length) throw new HttpError(400, "To a single fan OnlyFans cannot send free and paid media together. Make all of it paid or all of it free.");
   const api = await apiFor(userId);
   if (!(await q.addMass({ id: m.id, accountId, text: m.text, media: m.media.length, price: m.price, audience: m.audience, recipients: fans.length, scheduleAt: m.scheduleAt, by: byId }))) throw new HttpError(409, "This message was already sent in the last 10 minutes. Nothing was sent again.");
-  const free = m.media.filter((x) => x.free).map((x) => Number(x.id));
   const payload = {
     ...(m.text && { text: m.text }), recipients: fans.map(Number),
     ...(m.media.length && { media: m.media.map((x) => Number(x.id)) }), ...(m.tags.length && { tagUsers: m.tags }),

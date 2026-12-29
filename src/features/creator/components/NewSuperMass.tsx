@@ -122,6 +122,7 @@ export function NewSuperMass({ accountId, onClose, onSent, embedded = false }: {
   const useSaved = (m: LibraryMessage) => set({ caption: m.text, media: m.media.map((x) => ({ ...x, free: m.price <= 0 && !m.aiPricing })), price: m.price > 0 ? String(m.price) : "", personalized: m.aiPricing });
   const [ask, setAsk] = useState<{ id: string; count: number } | null>(null); // the yes before it goes out
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null); // why it did not go out: said in the dialog, which hides the page's own note
   const cannotSend = me && me.role === "chatter" && !can(me, "ofm.mass_message") ? "Your role cannot send mass messages"
     : /\{name\}/i.test(d.caption) ? "Take {name} out of the caption: everyone gets the same words"
     : d.personalized && needsPrice ? "Personalized prices cannot be sent yet: choose one price"
@@ -130,10 +131,12 @@ export function NewSuperMass({ accountId, onClose, onSent, embedded = false }: {
   const post = <T,>(body: object) => call<T>("POST", `/api/accounts/${enc(accountId)}/creator/mass`, body);
   const startSending = () => run(async () => {
     setBusy(true);
+    setProblem(null);
     try {
       const id = crypto.randomUUID();
       const { count } = await post<{ count: number }>(massBody(id));
-      if (count) setAsk({ id, count }); else setFlash({ kind: "err", text: "The audience is empty: nobody would get this." });
+      if (count) setAsk({ id, count }); else setProblem("The audience is empty: nobody would get this.");
+    } catch (err) { setProblem(err instanceof Error ? err.message : String(err));
     } finally { setBusy(false); }
   });
   const reallySend = () => run(async () => {
@@ -145,10 +148,11 @@ export function NewSuperMass({ accountId, onClose, onSent, embedded = false }: {
       const r = await post<{ status: MassSend["status"]; recipients: number; error: string | null }>({ ...massBody(id), expected: count });
       const fans = `${r.recipients.toLocaleString()} ${r.recipients === 1 ? "fan" : "fans"}`;
       onSent?.();
-      if (r.status === "failed") return setFlash({ kind: "err", text: `Not sent: ${r.error ?? "OnlyFans refused it"}` });
+      if (r.status === "failed") return setProblem(`Not sent: ${r.error ?? "OnlyFans refused it"}`);
       startOver();
       onClose();
       setFlash(r.status === "unknown" ? { kind: "err", text: "OnlyFans did not confirm this message. Look in OnlyFans before you send it again." } : { kind: "ok", text: r.status === "scheduled" ? `Scheduled for ${fans}.` : `Sent to ${fans}. OnlyFans delivers it in the next minutes.` });
+    } catch (err) { setProblem(err instanceof Error ? err.message : String(err));
     } finally { setBusy(false); }
   });
   const touched = d.step > 0 || !!d.caption.trim() || d.media.length > 0 || d.audience.length > 0;
@@ -198,6 +202,7 @@ export function NewSuperMass({ accountId, onClose, onSent, embedded = false }: {
         <div className="sm-cols">
           <div className="sm-main">
             <div className="sm-ready"><span className="sm-ready-ic"><RocketIcon /></span><h3>Your message is ready to go</h3><p className="muted">{embedded ? "Start sending (mock) shows it in a few chats; nothing leaves Fan Desk." : "Check who gets it and what they see. You are asked once more before it goes out."}</p></div>
+            {problem && <div className="sm-warn" role="alert"><WarnIcon /><span>{problem}</span></div>}
             <div className="sm-tiles">
               <div className="sm-tile"><small>Audience</small><b>{audienceName}</b><span>{reach == null ? "All fans" : `${reach.toLocaleString()} fans`}{d.exclude.length ? `, excluding ${d.exclude.length}` : ""}</span></div>
               <div className="sm-tile"><small>Price</small><b>{!needsPrice ? "Free" : d.personalized ? "Personalized" : money(price)}</b><span>{paid.length} paid, {free.length} free</span></div>

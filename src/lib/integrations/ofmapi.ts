@@ -179,8 +179,10 @@ export function createOfmApi(key: string, importHooks?: ImportHooks) {
       if (r.status === 400 || r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) return { kind: "failed", error: `HTTP ${r.status} ${apiMessage(r)}` };
       return { kind: "unknown", error: `HTTP ${r.status} ${apiMessage(r)}`.trim() };
     },
-    /** One message to many fans: `{ text, media, price, previewMediaIds, tagUsers, recipients, scheduleAt }` -> `{ id, queueId }`. Never repeated here: a lost answer may still have gone out. */
-    massMessage: (account: string, payload: unknown, idempotencyKey: string) => request("POST", `/accounts/${enc(account)}/mass-messages`, payload, { "Idempotency-Key": idempotencyKey }, 100_000),
+    /** One message to many fans: `{ text, media, price, previewMediaIds, tagUsers, recipients, scheduleAt }` -> `{ id, queueId }`. Never repeated here: a lost answer may still have gone out. The mass call refuses fewer than 2 fans, so one fan gets it as a message of his own. */
+    massMessage: (account: string, { recipients, ...message }: { recipients: number[]; [field: string]: unknown }, idempotencyKey: string) => recipients.length === 1
+      ? request("POST", `/accounts/${enc(account)}/conversations/${recipients[0]}/messages`, message, { "Idempotency-Key": idempotencyKey })
+      : request("POST", `/accounts/${enc(account)}/mass-messages`, { ...message, recipients }, { "Idempotency-Key": idempotencyKey }, 100_000),
     /** Cancels a scheduled mass message: `{ success }`. Only before it is sent: afterwards the same call may delete its statistics instead. */
     cancelMassMessage: (account: string, queueId: string) => request("DELETE", `/accounts/${enc(account)}/messages-queue/${enc(queueId)}`),
   };

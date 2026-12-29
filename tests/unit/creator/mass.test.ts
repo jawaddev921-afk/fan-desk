@@ -71,6 +71,12 @@ test("a paid message goes out once, with the free media as its preview", async (
   assert.equal(sent.length, 1);
 });
 
+test("a single fan gets it as a message of his own: the provider's mass call needs two", async () => {
+  await post(make({ text: "just you", lists: [vip], exclude: [no], media: [{ id: "501" }], price: 5, expected: 1 }));
+  assert.deepEqual(sent.pop(), { path: "POST /v1/accounts/acct_a/conversations/1/messages", body: { text: "just you", media: [501], price: 5 } });
+  await assert.rejects(() => post(make({ text: "mixed", lists: [vip], exclude: [no], media: [{ id: "500", free: true }, { id: "501" }], price: 5, expected: 1 })), { status: 400 });
+});
+
 test("wrong ones are refused before anything is sent", async () => {
   for (const bad of [{ text: "" }, { text: "hi {name}" }, { price: 5 }, { media: [{ id: "1" }], price: 0 }, { media: [{ id: "1" }], price: 201 }]) await assert.rejects(() => post(make({ ...bad, expected: 3 })), { status: 400 });
   await assert.rejects(() => post(make({ scheduleAt: Date.now() - 1000, expected: 3 })), { status: 400 });
