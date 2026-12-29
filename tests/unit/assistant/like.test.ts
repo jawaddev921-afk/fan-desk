@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { startFakeOfmapi } from "../../support/fakeofmapi.ts";
+import { readFileSync } from "node:fs";
 import { closeAppPool, startTestDb } from "../../support/pgserver.ts";
 
 const pg = await startTestDb();
@@ -371,6 +372,43 @@ test("waiting chats: a batch gets drafts, the biggest spender first, never sent 
   await db.run("UPDATE accounts SET send_mode = 'draft' WHERE account_id = ?", [A]);
   await db.run(`DELETE FROM outbox WHERE account_id = ? AND fan_id IN ${only}`, [A]);
   await db.run(`UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ${only}`, [A]);
+});
+
+test("the automatic welcome and a mass message leave the chat with Jazz, a person's own reply does not", async () => {
+  let n = 9800;
+  const mode = async (fan: number) => (await getFan(A, String(fan)))!.mode;
+  const arrives = async (fan: number, minutesAgo: number) => {
+    await event("subscriptions.new", `wel${++n}`, { fan: { id: fan, username: `u${fan}`, name: "New" } });
+    if (minutesAgo) await db.run("UPDATE fans SET subscribed_at = ? WHERE account_id = ? AND fan_id = ?", [Date.now() - minutesAgo * 60_000, A, String(fan)]);
+  };
+  const typed = (fan: number, text: string) => event("messages.sent", `wel${++n}`, { message: { id: n, text, user: { id: fan } } });
+  const welcome = "hey thanks for joining my page";
+  await arrives(951, 0);
+  await typed(951, welcome);
+  assert.equal(await mode(951), "assistant"); // seconds after he subscribed
+  await arrives(952, 5);
+  await typed(952, welcome);
+  assert.equal(await mode(952), "human"); // later, and only one other fan got this text
+  await arrives(953, 5);
+  await typed(953, welcome);
+  assert.equal(await mode(953), "assistant"); // the third with the same text
+  await typed(953, "I saw you like cars");
+  assert.equal(await mode(953), "human"); // a text of his own
+  await arrives(954, 0);
+  await event("messages.received", `wel${++n}`, { from_user_id: 954, conversation_id: "c", message: { id: n, text: "hi", created_at: new Date().toISOString(), user: { id: 954, username: "u954", name: "New" } } });
+  await typed(954, welcome);
+  assert.equal(await mode(954), "human"); // he wrote and got an answer, whatever the text
+
+  // the repair of older chats: only those with nothing but such messages
+  await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [A]);
+  await db.run("UPDATE accounts SET send_mode = 'draft', ai_enabled = 1 WHERE account_id = ?", [A]);
+  await event("messages.received", `wel${++n}`, { from_user_id: 952, conversation_id: "c", message: { id: n, text: "hello?", created_at: new Date().toISOString(), user: { id: 952, username: "u952", name: "New" } } });
+  await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [A]);
+  await db.run(readFileSync("migrations/068_welcome_is_no_person.sql", "utf8"));
+  assert.deepEqual([await mode(952), await mode(953)], ["assistant", "human"]);
+  assert.ok(await db.one("SELECT 1 AS x FROM reply_jobs WHERE account_id = ? AND fan_id = '952'", [A])); // he is waiting: his draft comes now
+  await db.run("DELETE FROM reply_jobs WHERE account_id = ?", [A]);
+  await db.run("UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ('951','952','953','954')", [A]);
 });
 
 test("a fan asks for a set she sells: it is attached, locked at its price; one he already paid for waits for a person", async () => {

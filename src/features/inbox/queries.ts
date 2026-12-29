@@ -121,6 +121,15 @@ export async function jazzMessages(accountId: string, fanId: string, limit = 30)
 export const startedOverAt = async (accountId: string, fanId: string): Promise<number> =>
   (await db.one<{ at: number | null }>("SELECT MAX(created_at) AS at FROM messages WHERE account_id = ? AND fan_id = ? AND source = 'system' AND text = ?", [accountId, fanId, CHAT_STARTS_OVER]))?.at ?? 0;
 
+/** A message sent in OnlyFans that nobody wrote for this fan: he is not waiting for an answer, and it left within a minute of his subscribing (the automatic welcome) or 2 other fans got the same text in the last 30 days (a mass message). Ask before it is stored. */
+export async function isAutomaticMessage(accountId: string, fanId: string, text: string, now = Date.now()): Promise<boolean> {
+  const last = await db.one<{ direction: string }>("SELECT direction FROM messages WHERE account_id = ? AND fan_id = ? AND source <> 'system' ORDER BY created_at DESC, id DESC LIMIT 1", [accountId, fanId]);
+  if (last?.direction === "in") return false;
+  if (await db.one("SELECT 1 AS x FROM fans WHERE account_id = ? AND fan_id = ? AND subscribed_at > ?", [accountId, fanId, now - 60_000])) return true;
+  if (!text) return false;
+  return (await db.all("SELECT DISTINCT fan_id FROM messages WHERE account_id = ? AND created_at > ? AND direction = 'out' AND source = 'human' AND text = ? AND fan_id <> ? LIMIT 2", [accountId, now - 30 * 86_400_000, text, fanId])).length === 2;
+}
+
 /** SQL: the fan `f` sent a priced message, which only creators can. A tip is left out, in case the provider puts its amount in `price`. */
 const SENT_PRICED = "EXISTS (SELECT 1 FROM messages c WHERE c.account_id = f.account_id AND c.fan_id = f.fan_id AND c.direction = 'in' AND c.price > 0 AND c.source <> 'system' AND c.text NOT LIKE '[tip]%')";
 const CREATOR_CHAT = `(f.is_creator OR ${SENT_PRICED})`;

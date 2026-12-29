@@ -12,7 +12,7 @@ import { rateLimit } from "../auth/service.ts";
 import { isPromoBio, isPromoChat, readMessage } from "./schema.ts";
 import type { NotificationView } from "./types.ts";
 import { parseSettings } from "../accounts/schema.ts";
-import { accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, chatsToJudge, markCreators, savePromo, saveProfile, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setChatMode, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
+import { isAutomaticMessage, accountsWithUnreadChats, deleteOldPresence, upsertPayments, hasAutoChats, markHistoryTried, nextUnreadChat, upsertRoster, addMessage, deleteAccountFans, deleteOldEvents, fanHistory, getFan, clearMediaPending, completeMessages, getStoredMedia, isCreatorChat, chatsToJudge, markCreators, savePromo, saveProfile, hasCompleteMessage, messagesWithMedia, markEventSeen, markPaid, recentMessages, saveScore, notificationRows, setChatMode, setFanHistory, setFanMode, setMessageMedia, upsertFan, type Fan, type StoredMedia } from "./queries.ts";
 
 // ---- ingest: a fan's message and payments
 export function htmlToText(html: string | null | undefined): string {
@@ -93,9 +93,11 @@ export async function handBack(userId: number, fan: Fan): Promise<void> {
   await setFanMode(fan.account_id, fan.fan_id, "assistant", null);
 }
 
-/** A person (not us) replied in OnlyFans: store it and pause the AI for this fan. */
+/** Sent in OnlyFans, not by us: store it. A person's reply pauses the AI for this fan; the automatic welcome and a mass message do not. */
 export async function recordHumanReply(accountId: string, fanId: string, msgId: string | null, text: string): Promise<void> {
+  const automatic = await isAutomaticMessage(accountId, fanId, text);
   await addMessage(accountId, fanId, "out", "human", text, { ofId: msgId });
+  if (automatic) return;
   await setFanMode(accountId, fanId, "human", "creator/team replied in OnlyFans");
 }
 
