@@ -15,6 +15,7 @@ let busy = false;
 let reply = ""; // what the model writes; empty = no credits
 let keepPrompt = false;
 let prompt = ""; // what the model was told, while keepPrompt is on
+let blocked = false; // OnlyFans takes no message for this fan
 let sendSet = 0; // the set the model chose
 let handsOff = false; // the model gives up
 let hangUp = () => {};
@@ -31,6 +32,7 @@ const fake = await startFakeOfmapi([], 3, (req, url, json) => {
   let raw = "";
   req.on("data", (c) => (raw += c)).on("end", () => {
     const body = JSON.parse(raw);
+    if (send && blocked) return json(422, { detail: "Cannot send message to this user" });
     if (send) return json(200, { id: sends.push({ fan: send[1]!, text: body.text }) });
     if (refuse) return json(404, { detail: "no such webhook" });
     asked.push(body.events);
@@ -667,5 +669,26 @@ test("switching auto-send on for the whole account also sends every draft that w
     assert.equal(await status(fresh), "draft");
   } finally {
     await flags("draft");
+  }
+});
+
+test("fans OnlyFans takes no message for never pause auto-send: Jazz's reply is dropped, a person's stays visible as failed", async () => {
+  await db.run("UPDATE outbox SET updated_at = 0 WHERE account_id = ?", [A]); // only what happens here counts
+  await accounts.setSendModes(A, "auto", "draft");
+  blocked = true;
+  try {
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      await db.run("INSERT INTO fans (account_id, fan_id, username, name, has_chat, last_message_at) VALUES (?, ?, 'gone', 'Al', true, ?)", [A, `940${i}`, Date.now()]);
+      ids.push(await store.createOutboxItem(A, `940${i}`, `soft morning light ${i}`, i === 4 ? "human" : "assistant", "queued", null, i === 4 ? user.id : null, {}));
+    }
+    await runWorkerTick();
+    const rows = await Promise.all(ids.map((id) => store.getOutboxItem(id)));
+    assert.deepEqual(rows.map((r) => r!.status), ["rejected", "rejected", "rejected", "rejected", "failed"]);
+    assert.match(rows[0]!.error!, /Cannot send message to this user/);
+    assert.equal((await accounts.getAccount(A))!.auto_paused_at, null);
+  } finally {
+    blocked = false;
+    await accounts.setSendModes(A, "draft", "draft");
   }
 });

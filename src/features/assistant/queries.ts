@@ -323,9 +323,10 @@ export async function autoSentSince(accountId: string, since: number, bumps: boo
 /** Sends of this account that went wrong since this time (failed, unknown, or waiting for a retry): the circuit breaker counts these. */
 export async function recentSendTrouble(accountId: string, since: number): Promise<number> {
   const row = await db.one<{ n: number }>(
-    // OnlyFans refuses a message to a fan whose subscription ended (unless she follows him): that says nothing about the connection
+    // OnlyFans refuses a message to a fan whose subscription ended (unless she follows him), or who left or closed his chat: that says nothing about the connection
     `SELECT COUNT(*) AS n FROM outbox o WHERE account_id = ? AND updated_at > ? AND (status IN ('failed', 'unknown') OR (status = 'queued' AND attempts > 0))
-       AND NOT (status = 'failed' AND EXISTS (SELECT 1 FROM fans f WHERE f.account_id = o.account_id AND f.fan_id = o.fan_id AND f.expires_at < ?))`,
+       AND NOT (status = 'failed' AND EXISTS (SELECT 1 FROM fans f WHERE f.account_id = o.account_id AND f.fan_id = o.fan_id AND f.expires_at < ?))
+       AND NOT (status = 'failed' AND COALESCE(error, '') LIKE '%Cannot send message to this user%')`,
     [accountId, since, Date.now()],
   );
   return row!.n;

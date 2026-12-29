@@ -928,7 +928,8 @@ async function deliver(item: OutboxItem): Promise<void> {
       await checkBreaker(item.account_id);
       break;
     case "failed":
-      await store.markStatus(item.id, "failed", result.error);
+      // OnlyFans takes no message for this fan: nothing to repair. Jazz's own reply is dropped; what a person wrote or approved stays visible as failed.
+      await store.markStatus(item.id, /Cannot send message to this user/i.test(result.error) && item.source === "assistant" && item.approved_by === null ? "rejected" : "failed", result.error);
       await checkBreaker(item.account_id);
       break;
   }
