@@ -111,6 +111,7 @@ export const chatJazzHandler: Handler = async (ctx) => {
   if (fan.mode === "human") await handBack(ctx.user.id, fan);
   if (sendMode) await setChatMode(account.account_id, fan.fan_id, sendMode === account.send_mode ? null : sendMode);
   const wasOff = fan.mode === "human" || !isOn;
+  if (wasOff) await recordEvent(account.user_id, ctx.user.id, "jazz.on", `turned ${AI_NAME} on for ${fan.nickname || fan.name || fan.username || fan.fan_id}`, { accountId: account.account_id, fanId: fan.fan_id });
   const waiting = (await store.outboxOfFan(account.account_id, fan.fan_id)).some((o) => o.status === "draft");
   if (wasOff && !waiting) await store.scheduleReply(account.account_id, fan.fan_id, 0); // a fan who already waits is answered now, not after his next message
   return { ok: true };

@@ -10,6 +10,7 @@ import { assertOwnChat, ownChatsOnly, requireAccountAccess, verifyWebhook } from
 import { addFact, holderOfMessage, assignmentHistory, assignmentCounts, deleteFact, fanIdsInList, getFan, setAssigned, setFanMode, setLanguage, setNickname, setReminder, touchWriting } from "./queries.ts";
 import { getAccount, membersOf, type Account } from "../accounts/queries.ts";
 import { askForHelp, awayNow, handOffChat, noteForAccountManagers, recordEvent, requirePermission } from "../accounts/service.ts";
+import { AI_NAME } from "../../config/ai.ts";
 import { isAvatarUrl, MAX_FACTS_PER_FAN } from "./schema.ts";
 import { fetchMedia, handBack, handleWebhook, handoffSummary, notificationsOf, refreshConversation, requestSync, requireFanId, setImportPaused } from "./service.ts";
 
@@ -134,7 +135,9 @@ export const takeoverHandler: Handler = async (ctx) => {
   return { ok: true };
 };
 export const releaseHandler: Handler = async (ctx) => {
-  await handBack(ctx.user.id, (await fanOf(ctx, "izzy.turn_on_escalated")).fan);
+  const { account, fan } = await fanOf(ctx, "izzy.turn_on_escalated");
+  await handBack(ctx.user.id, fan);
+  if (fan.mode === "human") await recordEvent(account.user_id, ctx.user.id, "jazz.on", `turned ${AI_NAME} on for ${fan.nickname || fan.name || fan.username || fan.fan_id}`, { accountId: account.account_id, fanId: fan.fan_id });
   return { ok: true };
 };
 

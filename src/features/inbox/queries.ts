@@ -355,11 +355,11 @@ export async function notificationRows(accountId: string, holderId: number | nul
       `SELECT m.id, m.fan_id, ${name} AS who, m.price, m.text, m.created_at AS at, m.direction FROM messages m JOIN fans f ON f.account_id = m.account_id AND f.fan_id = m.fan_id
        WHERE m.account_id = ?${mine} AND ((m.direction = 'out' AND m.opened AND m.price > 0) OR m.text LIKE '[tip]%') ORDER BY m.created_at DESC LIMIT 100`, args),
     db.all<{ fan_id: string; who: string; at: number }>(`SELECT f.fan_id, ${name} AS who, f.subscribed_at AS at FROM fans f WHERE f.account_id = ?${mine} AND f.subscribed_at IS NOT NULL ORDER BY f.subscribed_at DESC LIMIT 50`, args),
-    // what happened to the chats, from the activity log: handed over, warned, or Jazz switched off by someone. Another creator's promotion is not news.
+    // what happened to the chats, from the activity log: handed over, warned, or Jazz switched off or on by someone. Another creator's promotion is not news.
     db.all<{ id: number; fan_id: string; who: string; action: string; detail: string; actor: string | null; at: number }>(
       `SELECT a.id, a.fan_id, ${name} AS who, a.action, a.detail, COALESCE(NULLIF(t.display_name, ''), u.name, u.email) AS actor, a.created_at AS at
        FROM team_activity a JOIN fans f ON f.account_id = a.account_id AND f.fan_id = a.fan_id LEFT JOIN users u ON u.id = a.actor_id LEFT JOIN team_members t ON t.user_id = a.actor_id AND t.owner_id = a.owner_id
-       WHERE a.account_id = ?${mine} AND a.action IN ('fan.escalated', 'fan.warned', 'jazz.off', 'chat.taken_over') AND (a.actor_id IS NOT NULL OR NOT ${NOT_A_FAN}) ORDER BY a.created_at DESC, a.id DESC LIMIT 100`, args),
+       WHERE a.account_id = ?${mine} AND a.action IN ('fan.escalated', 'fan.warned', 'jazz.off', 'jazz.on', 'chat.taken_over') AND (a.actor_id IS NOT NULL OR NOT ${NOT_A_FAN}) ORDER BY a.created_at DESC, a.id DESC LIMIT 100`, args),
   ]);
   return { paid, subs, events };
 }

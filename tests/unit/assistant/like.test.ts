@@ -411,6 +411,26 @@ test("the automatic welcome and a mass message leave the chat with Jazz, a perso
   await db.run("UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ('951','952','953','954')", [A]);
 });
 
+test("a message of the last 3 days gets a reply when Jazz comes on; after 12 hours it waits for a person, also on auto", async () => {
+  const H = 3_600_000;
+  for (const [fan, hours] of [["90961", 80], ["90962", 30], ["90963", 2]] as const) {
+    await db.run("INSERT INTO fans (account_id, fan_id, username, name, has_chat, last_message_at, ai_mode) VALUES (?, ?, ?, 'Late', true, ?, 'auto')", [A, fan, `u${fan}`, Date.now() - hours * H]);
+    await db.run("INSERT INTO messages (account_id, fan_id, direction, source, text, created_at) VALUES (?, ?, 'in', 'fan', 'how was your day', ?)", [A, fan, Date.now() - hours * H]);
+    await store.scheduleReply(A, fan, 0);
+  }
+  await db.run("UPDATE accounts SET ai_enabled = 1 WHERE account_id = ?", [A]);
+  reply = "mm it was good babe, yours?";
+  try {
+    await runWorkerTick();
+  } finally {
+    reply = "";
+  }
+  const got = await db.all<{ fan_id: string; status: string; error: string | null }>("SELECT fan_id, status, error FROM outbox WHERE account_id = ? AND fan_id IN ('90961','90962','90963') ORDER BY fan_id", [A]);
+  assert.deepEqual(got, [{ fan_id: "90962", status: "draft", error: "He wrote 30 hours ago. Read it before you send it." }, { fan_id: "90963", status: "queued", error: null }]);
+  await db.run("DELETE FROM outbox WHERE account_id = ? AND fan_id IN ('90961','90962','90963')", [A]);
+  await db.run("UPDATE fans SET mode = 'human' WHERE account_id = ? AND fan_id IN ('90961','90962','90963')", [A]);
+});
+
 test("a fan asks for a set she sells: it is attached, locked at its price; one he already paid for waits for a person", async () => {
   await creator.createItem(A, "product", true, { name: "Stories set", price: 9.99, description: "", tags: [], progression: 1, bundle: false, media: [{ id: "501", type: "photo" }, { id: "502", type: "video" }] });
   let n = 9300;

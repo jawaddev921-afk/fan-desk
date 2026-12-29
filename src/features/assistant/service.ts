@@ -343,7 +343,8 @@ export async function previewReply(accountId: string, input: string | Turn[], fo
 }
 
 // ---- worker: reply jobs and sending
-const STALE_MS = 12 * 60 * 60 * 1000; // never auto-reply to a fan message older than this
+const STALE_MS = 72 * 60 * 60 * 1000; // a fan message older than this gets no reply by itself
+const LATE_MS = 12 * 60 * 60 * 1000; // older than this the reply waits for a person, also on auto, and no script starts
 
 /** Whether Jazz answers this chat: the account's "Handle chats" switch, or the switch of this one chat, while no person has it. */
 const answers = (account: Account | undefined, fan: Fan | undefined) => !!account && fan?.mode === "assistant" && (account.ai_enabled === 1 || !!fan.ai_on);
@@ -420,7 +421,9 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
   const last = history.at(-1);
   const paid = last?.source === "system" && PAID.test(last.text) && (await jazzAfterPayment(accountId)); // he paid, wrote nothing, and Jazz keeps the chat
   if (!last || (last.source !== "fan" && !paid)) return; // someone already answered
-  if (!old && Date.now() - last.created_at > STALE_MS) return;
+  const age = Date.now() - last.created_at;
+  if (!old && age > STALE_MS) return;
+  const late = age > LATE_MS ? `He wrote ${Math.floor(age / HOUR_MS)} hours ago. Read it before you send it.` : null;
 
   const settings = parseSettings(account.settings);
   const client = await aiClientFor(account.user_id);
@@ -437,7 +440,7 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
     }
     if (warnedAt != null && (await store.outboxOfFan(accountId, fanId)).some((o) => o.status === "draft" || o.status === "queued")) return; // the first warning still waits
     if (warnedAt == null) await recordEvent(account.user_id, null, "fan.warned", `${fan.name || fan.username || fan.fan_id}: Fan brought up ${banned.topic}`, { accountId, fanId });
-    await draftOrQueue(account, fan, polishReply(banned.warning, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+    await draftOrQueue(account, fan, polishReply(banned.warning, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices, late);
     return;
   }
   if (asksForFacts(last.text)) {
@@ -454,13 +457,13 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
   }
   if (profile.service?.offered) {
     await setFanMode(accountId, fanId, "human", serviceReason(profile.service.name)); // first: it also drops what still waits
-    await draftOrQueue(account, fan, polishReply(SERVICE_HOLD, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices);
+    await draftOrQueue(account, fan, polishReply(SERVICE_HOLD, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: profile.maxWords }), settings, profile.prices, late);
     return;
   }
   const known = await factsFor(accountId, fanId); // what is noted about this fan (Insights)
   // He asked for a set she sells: it is attached, locked at its own price. Which one is decided here, never by the model.
   const set = askedProduct(profile.products, last.text, history.slice(0, -1));
-  if (await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
+  if (!late && await scriptAnswers(account, fan, last.text, !!set || !!profile.service, { settings, profile, client, history })) return; // one of her scripts is at its turn: its step is the answer
   const { decision, usage } = await decideReply(settings, fan, client?.small ? history.slice(-8) : history, profile.text + known + (set ? attachNudge(set) : notOffered(profile.service)), profile.fallback, profile.closest, client);
   await store.recordUsage(accountId, usage.model, usage.input, usage.output);
   await saveAnalysis(accountId, fanId, decision.intent, decision.summary);
@@ -481,12 +484,12 @@ async function processReplyJob(accountId: string, fanId: string, old = false): P
     await setFanMode(accountId, fanId, "human", "too many AI replies in the last hour");
     return;
   }
-  if (decision.script && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
+  if (decision.script && !late && !set && !profile.service && (await chosenScript(account, fan, decision.script, { settings, profile, client, history }))) return;
 
   const bought = set ? await boughtMedia(accountId, fanId) : null;
   const hold = set?.media.some((m) => bought!.has(m.id))
     ? `The fan already paid for something in "${set.name}". Check before you send it again.`
-    : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : null;
+    : !set && fakesPpv(decision.reply) ? `${AI_NAME} wanted to send a locked item but did not know which one. Attach it yourself.` : late;
   await draftOrQueue(account, fan, polishReply(decision.reply, { username: fan.username, lowercase: profile.lowercase, emojis: profile.emojis, maxWords: set ? Math.max(profile.maxWords, 35) : profile.maxWords }), settings, profile.prices, hold, set); // a set needs room for its name and price
 }
 

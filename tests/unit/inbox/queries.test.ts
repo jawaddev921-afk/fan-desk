@@ -248,8 +248,10 @@ test("the bell lists paid PPVs, tips, new subscribers and chats a person took ov
   await log("n1", "fan.warned", "Mike: Fan brought up Meeting in real life", now - 200);
   await log("n1", "fan.escalated", "Mike: Targeting: time waster (25 messages since the last purchase, limit 25)", now - 100);
   await log("n1", "jazz.off", "turned Jazz off for Mike", now - 50);
+  await log("n1", "jazz.on", "turned Jazz on for Mike", now - 40);
   await log("n2", "fan.escalated", "Ivy: Fan is spamming", now - 10);
   const list = await notificationsOf(N);
+  assert.equal(list.shift()!.title, "Someone turned Jazz on for Mike");
   assert.deepEqual(list.map((x) => x.kind), ["escalation", "escalation", "escalation", "tip", "sale", "subscriber"]);
   assert.deepEqual([list[0].title, list[1].title, list[1].line, list[2].title, list[2].line, list[3].title, list[4].title], ["Someone turned Jazz off for Mike", "Jazz escalated the chat with Mike", "Fan is a time-waster", "Jazz warned Mike off a restricted topic - warning 1 of 1", "Fan brought up Meeting in real life", "$10 Tip", "$25 Sale"]); // the unbought $40 PPV is not a sale
 });
